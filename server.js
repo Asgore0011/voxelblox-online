@@ -1,7 +1,12 @@
 #!/usr/bin/env node
-// Собрано из offline-server.js приложения VoxelBlox. Запуск: npm install && npm start
-process.env.STORAGE = process.env.STORAGE || 'json';
 'use strict';
+// Секреты Turso берутся только из переменных окружения Render.
+const TURSO_DATABASE_URL = String(process.env.TURSO_DATABASE_URL || '').trim();
+const TURSO_AUTH_TOKEN = String(process.env.TURSO_AUTH_TOKEN || '').trim();
+const TURSO_ENABLED = !!(TURSO_DATABASE_URL && TURSO_AUTH_TOKEN);
+if (!!TURSO_DATABASE_URL !== !!TURSO_AUTH_TOKEN) throw new Error('Для Turso нужны обе переменные TURSO_DATABASE_URL и TURSO_AUTH_TOKEN.');
+if (TURSO_ENABLED) process.env.STORAGE = 'json';
+else process.env.STORAGE = process.env.STORAGE || 'json';
 // VoxelBlox сервер v3: раздаёт игру, серверная авторизация, аккаунты/плейсы (data.json), мультиплеер в комнатах.
 //
 // Безопасность (всё проверяется на сервере, клиенту не доверяем):
@@ -124,6 +129,118 @@ function migrateToSqlite(old) {   // сохраняем «как есть»; н�
   sqlite.exec('COMMIT');
 }
 loadDB();
+
+let tursoReady = false;
+let tursoWritePromise = null;
+let tursoFlushAgain = false;
+function tursoEndpoint() {
+  return TURSO_DATABASE_URL.replace(/^libsql:\/\//i, 'https://').replace(/\/+$/, '') + '/v2/pipeline';
+}
+function hranaArg(value) {
+  if (value === null || value === undefined) return { type: 'null' };
+  if (typeof value === 'boolean') return { type: 'integer', value: value ? '1' : '0' };
+  if (typeof value === 'number') return Number.isInteger(value) ? { type: 'integer', value: String(value) } : { type: 'float', value };
+  return { type: 'text', value: String(value) };
+}
+function hranaValue(value) {
+  if (!value || value.type === 'null') return null;
+  if (value.type === 'integer') return Number(value.value);
+  if (value.type === 'float') return value.value;
+  if (value.type === 'text') return value.value;
+  if (value.type === 'blob') return Buffer.from(value.base64 || '', 'base64');
+  throw new Error('Неизвестный тип значения ответа Turso.');
+}
+async function tursoPipeline(requests) {
+  const response = await fetch(tursoEndpoint(), {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + TURSO_AUTH_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ baton: null, requests: [...requests, { type: 'close' }] }),
+    signal: AbortSignal.timeout(20000)
+  });
+  let payload;
+  try { payload = await response.json() } catch { throw new Error('Turso вернул некорректный ответ (HTTP ' + response.status + ').') }
+  if (!response.ok) throw new Error('Turso HTTP ' + response.status + (payload && payload.error ? ': ' + String(payload.error).slice(0, 180) : '.'));
+  if (!Array.isArray(payload.results) || payload.results.length < requests.length) throw new Error('Turso вернул неполный результат запроса.');
+  const out = [];
+  for (let i = 0; i < requests.length; i++) {
+    const item = payload.results[i];
+    if (!item || item.type !== 'ok' || !item.response) {
+      const code = item && item.error && item.error.code;
+      throw new Error('Ошибка SQL в Turso' + (code ? ' (' + code + ')' : '') + '.');
+    }
+    out.push(item.response);
+  }
+  return out;
+}
+async function tursoExecute(sql, args = [], wantRows = true) {
+  const out = await tursoPipeline([{ type: 'execute', stmt: { sql, args: args.map(hranaArg), want_rows: !!wantRows } }]);
+  if (!out[0] || out[0].type !== 'execute' || !out[0].result) throw new Error('Turso не вернул результат SQL-запроса.');
+  return out[0].result;
+}
+function currentTursoRecords() {
+  const records = [];
+  for (const collection of ['accounts', 'places', 'sessions', 'items', 'assets']) {
+    const table = DB[collection];
+    for (const key of Object.keys(table)) records.push({ collection, key, data: JSON.stringify(table[key]) });
+  }
+  records.push({ collection: 'reports', key: 'reports', data: JSON.stringify(DB.reports || []) });
+  return records;
+}
+async function tursoWriteRecords(records) {
+  let batch = [], batchBytes = 0;
+  const sendBatch = async () => {
+    if (!batch.length) return;
+    await tursoPipeline(batch);
+    batch = []; batchBytes = 0;
+  };
+  for (const record of records) {
+    const stmt = { type: 'execute', stmt: {
+      sql: 'INSERT INTO voxelblox_records(collection, record_key, data) VALUES (?, ?, ?) ON CONFLICT(collection, record_key) DO UPDATE SET data = excluded.data, updated_at = CURRENT_TIMESTAMP',
+      args: [record.collection, record.key, record.data].map(hranaArg), want_rows: false
+    }};
+    const bytes = JSON.stringify(stmt).length;
+    if (batch.length && (batch.length >= 20 || batchBytes + bytes > 1200000)) await sendBatch();
+    batch.push(stmt); batchBytes += bytes;
+    if (batch.length >= 20 || batchBytes > 1200000) await sendBatch();
+  }
+  await sendBatch();
+}
+async function initTursoStore() {
+  await tursoExecute('CREATE TABLE IF NOT EXISTS voxelblox_records (collection TEXT NOT NULL, record_key TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(collection, record_key))', [], false);
+  await tursoExecute('CREATE TABLE IF NOT EXISTS voxelblox_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)', [], false);
+  const meta = await tursoExecute('SELECT value FROM voxelblox_meta WHERE key = ?', ['initialized'], true);
+  const initialized = meta.rows && meta.rows[0] ? hranaValue(meta.rows[0][0]) : null;
+  if (initialized !== '1') {
+    const countResult = await tursoExecute('SELECT COUNT(*) FROM voxelblox_records', [], true);
+    const remoteCount = countResult.rows && countResult.rows[0] ? Number(hranaValue(countResult.rows[0][0])) : 0;
+    const legacy = currentTursoRecords();
+    if (legacy.length && remoteCount === 0) {
+      await tursoWriteRecords(legacy);
+      log('Turso: перенесены локальные записи:', legacy.length);
+    }
+    await tursoExecute("INSERT INTO voxelblox_meta(key, value) VALUES ('initialized', '1') ON CONFLICT(key) DO UPDATE SET value = '1'", [], false);
+  }
+  DB.accounts = nul(); DB.places = nul(); DB.sessions = nul(); DB.items = nul(); DB.assets = nul(); DB.reports = [];
+  let offset = 0, loaded = 0;
+  for (;;) {
+    const page = await tursoExecute('SELECT collection, record_key, data FROM voxelblox_records ORDER BY collection, record_key LIMIT ? OFFSET ?', [100, offset], true);
+    const rows = page.rows || [];
+    for (const row of rows) {
+      const collection = String(hranaValue(row[0]) || '');
+      const key = String(hranaValue(row[1]) || '');
+      const raw = hranaValue(row[2]);
+      if (typeof raw !== 'string') throw new Error('В Turso найдена запись с некорректными данными.');
+      const value = JSON.parse(raw);
+      if (collection === 'reports' && key === 'reports') DB.reports = Array.isArray(value) ? value.slice(-500) : [];
+      else if (['accounts', 'places', 'sessions', 'items', 'assets'].includes(collection)) DB[collection][key] = value;
+      loaded++;
+    }
+    offset += rows.length;
+    if (rows.length < 100) break;
+  }
+  tursoReady = true;
+  log('Turso подключен; загружено записей:', loaded);
+}
 
 // --- нормализация старых данных (аккаунты/плейсы из прошлых версий) ---
 const SKEL_MAP = { 'а': 'a', 'в': 'b', 'е': 'e', 'ё': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'у': 'y', 'х': 'x', '0': 'o', '1': 'l', 'i': 'l', '_': '' };
@@ -252,7 +369,7 @@ function normPlace(id, p) {
   }
   return r;
 }
-(function normalizeAll() {
+function normalizeAll() {
   const acc = nul();
   for (const k of Object.keys(DB.accounts)) {
     const a = normAccount(k, DB.accounts[k]); if (!a) continue;
@@ -266,13 +383,57 @@ function normPlace(id, p) {
   const now = Date.now(), ss = nul();
   for (const h of Object.keys(DB.sessions)) { const s = DB.sessions[h]; if (s && typeof s.u === 'string' && DB.accounts[s.u] && s.exp > now) ss[h] = { u: s.u, exp: +s.exp, c: +s.c || now } }
   DB.sessions = ss;
-})();
+}
 
 // --- запись: в SQLite пишутся только изменённые строки (одной транзакцией); в режиме JSON — файл целиком, атомарно ---
 const dirtySet = new Set(); let saveTimer = null, writing = false, again = false, lastBak = 0;
 const TABLE = { a: 'accounts', p: 'places', s: 'sessions', i: 'items', t: 'assets' }, COLL = { a: 'accounts', p: 'places', s: 'sessions', i: 'items', t: 'assets' };
 function dirty(kind, key) { dirtySet.add(kind + ':' + key); save() }
-function save() { if (!saveTimer) saveTimer = setTimeout(flush, sqlite ? 300 : 1000) }
+function saveReports() { if (TURSO_ENABLED) dirty('r', 'reports'); else save() }
+function save() { if (!saveTimer) saveTimer = setTimeout(flush, TURSO_ENABLED || sqlite ? 300 : 1000) }
+async function flushTurso() {
+  if (!tursoReady) return;
+  if (tursoWritePromise) { tursoFlushAgain = true; return tursoWritePromise; }
+  if (!dirtySet.size) return;
+  const items = [...dirtySet];
+  dirtySet.clear();
+  tursoWritePromise = (async () => {
+    let statements = [], bytes = 0;
+    const sendBatch = async () => {
+      if (!statements.length) return;
+      await tursoPipeline(statements);
+      statements = []; bytes = 0;
+    };
+    for (const item of items) {
+      const kind = item[0], key = item.slice(2);
+      let collection, record;
+      if (kind === 'r' && key === 'reports') { collection = 'reports'; record = DB.reports; }
+      else {
+        collection = TABLE[kind];
+        if (!collection) continue;
+        record = DB[COLL[kind]][key];
+      }
+      const stmt = record === undefined
+        ? { type: 'execute', stmt: { sql: 'DELETE FROM voxelblox_records WHERE collection = ? AND record_key = ?', args: [collection, key].map(hranaArg), want_rows: false } }
+        : { type: 'execute', stmt: { sql: 'INSERT INTO voxelblox_records(collection, record_key, data) VALUES (?, ?, ?) ON CONFLICT(collection, record_key) DO UPDATE SET data = excluded.data, updated_at = CURRENT_TIMESTAMP', args: [collection, key, JSON.stringify(record)].map(hranaArg), want_rows: false } };
+      const size = JSON.stringify(stmt).length;
+      if (statements.length && (statements.length >= 20 || bytes + size > 1200000)) await sendBatch();
+      statements.push(stmt); bytes += size;
+      if (statements.length >= 20 || bytes > 1200000) await sendBatch();
+    }
+    await sendBatch();
+  })();
+  try { await tursoWritePromise; }
+  catch (e) {
+    for (const item of items) dirtySet.add(item);
+    log('Ошибка записи в Turso; изменения оставлены в очереди:', e && e.message || e);
+    if (!saveTimer) saveTimer = setTimeout(flush, 5000);
+  } finally {
+    tursoWritePromise = null;
+    if ((dirtySet.size || tursoFlushAgain) && !saveTimer) save();
+    tursoFlushAgain = false;
+  }
+}
 function flushSqlite() {
   if (!dirtySet.size) return;
   const items = [...dirtySet]; dirtySet.clear();
@@ -289,6 +450,7 @@ function flushSqlite() {
 }
 function flush() {
   saveTimer = null;
+  if (TURSO_ENABLED) { void flushTurso(); return }
   if (sqlite) return flushSqlite();
   if (writing) { again = true; return }
   let json; try { json = JSON.stringify(DB) } catch (e) { log('Не удалось сериализовать базу:', e.message); return }
@@ -302,6 +464,7 @@ function flush() {
 }
 function flushSync() {
   clearTimeout(saveTimer); saveTimer = null;
+  if (TURSO_ENABLED) { log('Turso использует асинхронное сохранение; дождитесь завершения flushTurso.'); return }
   if (sqlite) { flushSqlite(); try { sqlite.close() } catch { } return }
   try { const tmp = FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(DB), { mode: 0o600 }); fs.renameSync(tmp, FILE) } catch (e) { log('Ошибка финальной записи:', e.message) }
 }
@@ -868,7 +1031,7 @@ H['item.report'] = async (ws, m) => {
 };
 
 // ===================== жалобы и панель администратора =====================
-function pushRep(o) { DB.reports.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), status: 'open', ...o }); if (DB.reports.length > 500) DB.reports.splice(0, DB.reports.length - 500); save() }
+function pushRep(o) { DB.reports.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Date.now(), status: 'open', ...o }); if (DB.reports.length > 500) DB.reports.splice(0, DB.reports.length - 500); saveReports() }
 const adm = ws => { need(ws); if (!ADMINS.has(ws.u)) throw new Err('Нет доступа.') };
 H['report.send'] = async (ws, m) => {
   const a = need(ws); rateUser(ws, 'rsend', 0.05, 4);
@@ -880,7 +1043,7 @@ H['admin.reports'] = async ws => { adm(ws); return { reports: DB.reports.slice()
 H['admin.report.set'] = async (ws, m) => {
   adm(ws); const i = DB.reports.findIndex(x => x.id === m.id); if (i < 0) throw new Err('Жалоба не найдена.');
   if (m.del) DB.reports.splice(i, 1); else DB.reports[i].status = m.status === 'open' ? 'open' : 'done';
-  save(); return 1;
+  saveReports(); return 1;
 };
 H['admin.find'] = async (ws, m) => {
   adm(ws); const q = String(m.q || '').trim().toLowerCase().slice(0, 40);
@@ -1304,11 +1467,26 @@ setInterval(() => {   // убираем «мёртвые» соединения
 process.on('uncaughtException', e => log('uncaughtException:', e && e.stack || e));
 process.on('unhandledRejection', e => log('unhandledRejection:', e && e.stack || e));
 let closing = false;
-function shutdown() { if (closing) return; closing = true; log('Остановка, сохраняю данные…'); flushSync(); process.exit(0) }
-process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  log('Остановка, сохраняю данные…');
+  if (TURSO_ENABLED) {
+    clearTimeout(saveTimer); saveTimer = null;
+    try { await flushTurso() } catch (e) { log('Не удалось завершить сохранение Turso:', e && e.message || e) }
+  } else flushSync();
+  process.exit(0);
+}
+process.on('SIGINT', () => { void shutdown() });
+process.on('SIGTERM', () => { void shutdown() });
 
-if (require.main === module) {
+async function startServer() {
+  if (TURSO_ENABLED) await initTursoStore();
+  normalizeAll();
   srv.listen(PORT, () => log('VoxelBlox: http://localhost:' + PORT + '  (аккаунтов: ' + Object.keys(DB.accounts).length + ', плейсов: ' + Object.keys(DB.places).length + ')'));
+}
+if (require.main === module) {
+  startServer().catch(e => { log('Не удалось запустить сервер:', e && e.message || e); process.exit(1) });
 }
 module.exports = { srv, wss, DB, flushSync };
 
