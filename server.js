@@ -790,7 +790,7 @@ H['item.list'] = async (ws, m) => {
   need(ws); rateUser(ws, 'ilist', 2, 8);
   const scope = m.scope === 'mine' ? 'mine' : m.scope === 'owned' ? 'owned' : 'all', a = DB.accounts[ws.u];
   const slot = typeof m.slot === 'string' && ISLOTS.has(m.slot) ? m.slot : null;
-  let ids = Object.keys(DB.items).filter(id => { const it = DB.items[id]; if (slot && it.slot !== slot) return false; if (scope === 'mine') return it.owner.toLowerCase() === ws.u; if (scope === 'owned') return a.owned.includes('u:' + id); if (it.bundleId) return false; return itemVisible(it) });
+  let ids = Object.keys(DB.items).filter(id => { const it = DB.items[id]; if (slot && it.slot !== slot) return false; if (scope === 'mine') return it.owner.toLowerCase() === ws.u; if (scope === 'owned') return a.owned.includes('u:' + id); return itemVisible(it) });
   ids.sort((x, y) => DB.items[y].created - DB.items[x].created);
   const page = Math.max(0, Math.floor(+m.page || 0)); ids = ids.slice(page * 48, page * 48 + 49);
   const more = ids.length > 48; return { items: ids.slice(0, 48).map(id => itemPub(id, DB.items[id])), more };
@@ -802,7 +802,7 @@ H['item.get'] = async (ws, m) => {
 };
 H['item.delete'] = async (ws, m) => {
   need(ws); const id = typeof m.item === 'string' ? m.item : '';
-  if (!Object.hasOwn(DB.items, id) || DB.items[id].owner.toLowerCase() !== ws.u) throw new Err('Вещь не найдена.');
+  if (!Object.hasOwn(DB.items, id) || DB.items[id].owner.toLowerCase() !== ws.u || DB.items[id].bundleId) throw new Err('Вещь не найдена.');
   delete DB.items[id]; delete OWN_FREE[id]; dirty('i', id); return 1;
 };
 
@@ -851,7 +851,7 @@ H['asset.delete'] = async (ws, m) => {
 H['item.report'] = async (ws, m) => {
   need(ws); rateUser(ws, 'irep', 0.1, 5); const id = typeof m.item === 'string' ? m.item : '';
   if (!Object.hasOwn(DB.items, id)) throw new Err('Вещь не найдена.');
-  const it = DB.items[id]; if (it.owner.toLowerCase() === ws.u) throw new Err('Нельзя пожаловаться на свою вещь.');
+  const it = DB.items[id]; if (it.limited === true || it.bundleId) throw new Err('На официальные LIMITED-предметы нельзя пожаловаться.'); if (it.owner.toLowerCase() === ws.u) throw new Err('Нельзя пожаловаться на свою вещь.');
   if (!it.rep.includes(ws.u)) { it.rep.push(ws.u); dirty('i', id); pushRep({ kind: 'item', from: ws.u, target: String(it.name || id), ref: id, reason: 'Жалоба на вещь', text: '' }) }
   return 1;
 };
