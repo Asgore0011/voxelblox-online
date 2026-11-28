@@ -794,7 +794,7 @@ H['item.list'] = async (ws, m) => {
   need(ws); rateUser(ws, 'ilist', 2, 8);
   const scope = m.scope === 'mine' ? 'mine' : m.scope === 'owned' ? 'owned' : 'all', a = DB.accounts[ws.u];
   const slot = typeof m.slot === 'string' && ISLOTS.has(m.slot) ? m.slot : null;
-  let ids = Object.keys(DB.items).filter(id => { const it = DB.items[id], key = 'u:' + id; if (slot && it.slot !== slot) return false; if (scope === 'mine') return it.owner.toLowerCase() === ws.u; if (scope === 'owned') return a.owned.includes(key); if (it.bundleId === FASTFOOD_BUNDLE.id && Date.now() >= FASTFOOD_EXPIRES_AT && !a.owned.includes(key)) return false; return itemVisible(it) });
+  let ids = Object.keys(DB.items).filter(id => { const it = DB.items[id], key = 'u:' + id; if (slot && it.slot !== slot) return false; if (scope === 'mine') return it.owner.toLowerCase() === ws.u; if (scope === 'owned') return a.owned.includes(key); if (it.bundleId === FASTFOOD_BUNDLE.id && Date.now() >= FASTFOOD_EXPIRES_AT) return false; return itemVisible(it) });
   ids.sort((x, y) => DB.items[y].created - DB.items[x].created);
   const page = Math.max(0, Math.floor(+m.page || 0)); ids = ids.slice(page * 48, page * 48 + 49);
   const more = ids.length > 48; return { items: ids.slice(0, 48).map(id => itemPub(id, DB.items[id])), more };
