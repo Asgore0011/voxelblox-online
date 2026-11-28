@@ -461,9 +461,20 @@ function flush() {
   });
   if (Date.now() - lastBak > 30 * 60e3 && fs.existsSync(FILE)) { lastBak = Date.now(); fs.copyFile(FILE, FILE + '.bak', doWrite) } else doWrite();
 }
+async function flushTursoCompletely() {
+  clearTimeout(saveTimer); saveTimer = null;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (tursoWritePromise) {
+      try { await tursoWritePromise } catch { /* flushTurso вернёт записи в очередь */ }
+    }
+    if (!dirtySet.size) return;
+    await flushTurso();
+  }
+  if (dirtySet.size || tursoWritePromise) throw new Error('Не все изменения удалось отправить в Turso при остановке.');
+}
 function flushSync() {
   clearTimeout(saveTimer); saveTimer = null;
-  if (TURSO_ENABLED) { log('Turso использует асинхронное сохранение; дождитесь завершения flushTurso.'); return }
+  if (TURSO_ENABLED) { log('Для Turso используйте асинхронное flushTursoCompletely.'); return }
   if (sqlite) { flushSqlite(); try { sqlite.close() } catch { } return }
   try { const tmp = FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(DB), { mode: 0o600 }); fs.renameSync(tmp, FILE) } catch (e) { log('Ошибка финальной записи:', e.message) }
 }
@@ -1472,7 +1483,7 @@ async function shutdown() {
   log('Остановка, сохраняю данные…');
   if (TURSO_ENABLED) {
     clearTimeout(saveTimer); saveTimer = null;
-    try { await flushTurso() } catch (e) { log('Не удалось завершить сохранение Turso:', e && e.message || e) }
+    try { await flushTursoCompletely() } catch (e) { log('Не удалось завершить сохранение Turso:', e && e.message || e) }
   } else flushSync();
   process.exit(0);
 }
