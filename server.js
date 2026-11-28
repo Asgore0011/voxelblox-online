@@ -134,7 +134,7 @@ const SKEL = new Map(); // skeleton -> ключ аккаунта (защита �
 function normAccount(key, a) {
   if (!a || typeof a !== 'object') return null;
   const nick = typeof a.nick === 'string' && a.nick ? a.nick : key;
-  const r = { nick, created: +a.created || Date.now(), coins: Number.isFinite(+a.coins) ? Math.max(0, Math.floor(+a.coins)) : 500, owned: [], eq: {}, pets: Object.create(null), seen: [], adel: a.adel === true };
+  const r = { nick, created: +a.created || Date.now(), coins: Number.isFinite(+a.coins) ? Math.max(0, Math.floor(+a.coins)) : 25, owned: [], eq: {}, pets: Object.create(null), seen: [], adel: a.adel === true };
   if (a.ban && typeof a.ban === 'object') r.ban = { until: Math.max(0, +a.ban.until || 0), reason: clean(String(a.ban.reason || ''), 200), by: String(a.ban.by || '').slice(0, 16), at: +a.ban.at || 0 };
   if (a.pw && typeof a.pw === 'object' && typeof a.pw.h === 'string' && typeof a.pw.s === 'string') r.pw = { s: a.pw.s, h: a.pw.h, N: +a.pw.N || 16384, r: +a.pw.r || 8, p: +a.pw.p || 1 };
   else if (typeof a.hash === 'string') r.hash = a.hash;       // старый формат: SHA-256 из клиента, заменится на scrypt при первом входе
@@ -551,7 +551,7 @@ H.register = async (ws, m) => {
   if (!take('reg:' + ws.ip, 10 / 3600, 10)) throw new Err('Слишком много регистраций с этого адреса. Попробуй позже.');
   const pw = await hashPw(pass);
   if (DB.accounts[key] || SKEL.has(sk)) throw new Err('Этот ник уже занят.');   // повторная проверка: за время хэширования мог зарегистрироваться другой
-  const a = { nick, pw, created: Date.now(), coins: 500, owned: [], eq: {}, pets: nul(), seen: [], adel: false, lastLogin: Date.now(), fr: [], inc: [], out: [] };
+  const a = { nick, pw, created: Date.now(), coins: 25, owned: [], eq: {}, pets: nul(), seen: [], adel: false, lastLogin: Date.now(), fr: [], inc: [], out: [] };
   DB.accounts[key] = a; SKEL.set(sk, key);
   const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key);
   return { token, me: pub(a) };
