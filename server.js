@@ -946,12 +946,14 @@ for (const retiredId of ['ffkfc1', 'ffmcd1']) {
   const retiredKey = 'u:' + retiredId;
   for (const key of Object.keys(DB.accounts)) {
     const a = DB.accounts[key]; let changed = false;
+    const hadRetiredItem = (Array.isArray(a.owned) && a.owned.includes(retiredKey)) || (a.eq && (a.eq.hat === retiredKey || a.eq.acc === retiredKey));
     if (Array.isArray(a.owned)) { const n = a.owned.length; a.owned = a.owned.filter(x => x !== retiredKey); changed ||= a.owned.length !== n; }
     if (a.eq && (a.eq.hat === retiredKey || a.eq.acc === retiredKey)) {
       if (a.eq.hat === retiredKey) delete a.eq.hat;
       if (a.eq.acc === retiredKey) delete a.eq.acc;
       changed = true;
     }
+    if (retiredId === 'ffmcd1' && hadRetiredItem && a.freeBundleClaimed === true) { a.freeBundleClaimed = false; changed = true; }
     if (changed) dirty('a', key);
   }
 }
