@@ -763,10 +763,17 @@ const itemPub = (id, it) => { const o = { id, name: it.name, slot: it.slot, owne
 // Fast Food Bundle — authoritative catalogue and ownership checks stay on this server.
 const FASTFOOD_EXPIRES_AT = Date.UTC(2026, 11, 5, 20, 0, 0); // Seven days after the original drop start: 2026-11-28 20:00 UTC.
 const FASTFOOD_BUNDLE = { id: 'fastfood', price: 200, expiresAt: FASTFOOD_EXPIRES_AT, items: [
-  { id: 'ffkfc1', name: 'KFC Dominus', slot: 'hat', model: 'ff_kfc_dominus' },
   { id: 'ffmcd1', name: "McDonald's Dominus", slot: 'acc', model: 'ff_mcdonalds_dominus' },
   { id: 'ffpizza1', name: 'Pizza Box - Domino’s', slot: 'hat', model: 'ff_pizza_dominus' }
 ] };
+// Retire KFC Dominus completely, including old inventory/equipment references.
+if (DB.items.ffkfc1) { delete DB.items.ffkfc1; dirty('i', 'ffkfc1'); }
+for (const key of Object.keys(DB.accounts)) {
+  const a = DB.accounts[key]; let changed = false;
+  if (Array.isArray(a.owned)) { const n = a.owned.length; a.owned = a.owned.filter(x => x !== 'u:ffkfc1'); changed ||= a.owned.length !== n; }
+  if (a.eq && (a.eq.hat === 'u:ffkfc1' || a.eq.acc === 'u:ffkfc1')) { if (a.eq.hat === 'u:ffkfc1') delete a.eq.hat; if (a.eq.acc === 'u:ffkfc1') delete a.eq.acc; changed = true; }
+  if (changed) dirty('a', key);
+}
 for (const item of FASTFOOD_BUNDLE.items) {
   const raw = { name: item.name, slot: item.slot, owner: 'VoxelBlox', price: 0, created: 1795896000000, sales: 0, rep: [], parts: [[0, 0.5, 0, 0.1, 0.1, 0.1, '#ffffff']], model: item.model, limited: true, bundleId: FASTFOOD_BUNDLE.id };
   const previous = DB.items[item.id];
