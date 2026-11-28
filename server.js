@@ -135,6 +135,9 @@ function normAccount(key, a) {
   if (!a || typeof a !== 'object') return null;
   const nick = typeof a.nick === 'string' && a.nick ? a.nick : key;
   const r = { nick, created: +a.created || Date.now(), coins: Number.isFinite(+a.coins) ? Math.max(0, Math.floor(+a.coins)) : 25, owned: [], eq: {}, pets: Object.create(null), seen: [], adel: a.adel === true, freeBundleClaimed: a.freeBundleClaimed === true };
+  const body = a.body && typeof a.body === 'object' ? a.body : {};
+  r.body = { rig: body.rig === 'f' ? 'f' : 'm', c: {} };
+  if (body.c && typeof body.c === 'object' && !Array.isArray(body.c)) for (const k of ['head', 'torso', 'armL', 'armR', 'legL', 'legR']) if (typeof body.c[k] === 'string' && /^#[0-9a-f]{6}$/i.test(body.c[k])) r.body.c[k] = body.c[k].toLowerCase();
   if (a.ban && typeof a.ban === 'object') r.ban = { until: Math.max(0, +a.ban.until || 0), reason: clean(String(a.ban.reason || ''), 200), by: String(a.ban.by || '').slice(0, 16), at: +a.ban.at || 0 };
   if (a.pw && typeof a.pw === 'object' && typeof a.pw.h === 'string' && typeof a.pw.s === 'string') r.pw = { s: a.pw.s, h: a.pw.h, N: +a.pw.N || 16384, r: +a.pw.r || 8, p: +a.pw.p || 1 };
   else if (typeof a.hash === 'string') r.hash = a.hash;       // старый формат: SHA-256 из клиента, заменится на scrypt при первом входе
@@ -376,7 +379,7 @@ const maskEmail = e => { const [u, d] = String(e).split('@'); return u.slice(0, 
 const ADMINS = new Set(['абоба']);   // ники администраторов (в нижнем регистре)
 const banActive = a => !!(a && a.ban && (a.ban.until === 0 || a.ban.until > Date.now()));
 const banMsg = a => 'Аккаунт заблокирован ' + (a.ban.until ? 'до ' + new Date(a.ban.until).toLocaleString('ru-RU') : 'навсегда') + '. Причина: ' + (a.ban.reason || 'не указана');
-const pub = a => ({ admin: ADMINS.has(String(a.nick).toLowerCase()), nick: a.nick, coins: a.coins, owned: a.owned.slice(), eq: { ...a.eq }, pets: { ...a.pets }, seen: (a.seen || []).slice(), adel: !!a.adel, freeBundleClaimed: a.freeBundleClaimed === true, email: a.email ? maskEmail(a.email) : null });
+const pub = a => ({ admin: ADMINS.has(String(a.nick).toLowerCase()), nick: a.nick, coins: a.coins, owned: a.owned.slice(), eq: { ...a.eq }, body: { rig: a.body && a.body.rig === 'f' ? 'f' : 'm', c: { ...(a.body && a.body.c || {}) } }, pets: { ...a.pets }, seen: (a.seen || []).slice(), adel: !!a.adel, freeBundleClaimed: a.freeBundleClaimed === true, email: a.email ? maskEmail(a.email) : null });
 
 // ===================== HTTP =====================
 // ---- обновления: версия считается САМА по датам файлов игры (server.js и public/). Ничего менять вручную не нужно.
@@ -974,6 +977,13 @@ H['egg.hatch'] = async (ws, m) => {
     results.push({ id: p.id, del });
   }
   dirty('a', ws.u); return { results, me: pub(a) };
+};
+H['body.set'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'body', 0.2, 12);
+  if (m.rig !== 'f' && m.rig !== 'm') throw new Err('Неизвестный тип персонажа.');
+  const c = {};
+  if (m.c && typeof m.c === 'object' && !Array.isArray(m.c)) for (const k of ['head', 'torso', 'armL', 'armR', 'legL', 'legR']) if (typeof m.c[k] === 'string' && /^#[0-9a-f]{6}$/i.test(m.c[k])) c[k] = m.c[k].toLowerCase();
+  a.body = { rig: m.rig, c }; dirty('a', ws.u); return pub(a);
 };
 H['egg.set'] = async (ws, m) => { const a = need(ws); rateUser(ws, 'eggs', 2, 10); a.adel = m.adel === true; dirty('a', ws.u); return pub(a) };
 
