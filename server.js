@@ -134,7 +134,7 @@ const SKEL = new Map(); // skeleton -> ключ аккаунта (защита �
 function normAccount(key, a) {
   if (!a || typeof a !== 'object') return null;
   const nick = typeof a.nick === 'string' && a.nick ? a.nick : key;
-  const r = { nick, created: +a.created || Date.now(), coins: Number.isFinite(+a.coins) ? Math.max(0, Math.floor(+a.coins)) : 25, owned: [], eq: {}, pets: Object.create(null), seen: [], adel: a.adel === true };
+  const r = { nick, created: +a.created || Date.now(), coins: Number.isFinite(+a.coins) ? Math.max(0, Math.floor(+a.coins)) : 25, owned: [], eq: {}, pets: Object.create(null), seen: [], adel: a.adel === true, freeBundleClaimed: a.freeBundleClaimed === true };
   if (a.ban && typeof a.ban === 'object') r.ban = { until: Math.max(0, +a.ban.until || 0), reason: clean(String(a.ban.reason || ''), 200), by: String(a.ban.by || '').slice(0, 16), at: +a.ban.at || 0 };
   if (a.pw && typeof a.pw === 'object' && typeof a.pw.h === 'string' && typeof a.pw.s === 'string') r.pw = { s: a.pw.s, h: a.pw.h, N: +a.pw.N || 16384, r: +a.pw.r || 8, p: +a.pw.p || 1 };
   else if (typeof a.hash === 'string') r.hash = a.hash;       // старый формат: SHA-256 из клиента, заменится на scrypt при первом входе
@@ -376,7 +376,7 @@ const maskEmail = e => { const [u, d] = String(e).split('@'); return u.slice(0, 
 const ADMINS = new Set(['абоба']);   // ники администраторов (в нижнем регистре)
 const banActive = a => !!(a && a.ban && (a.ban.until === 0 || a.ban.until > Date.now()));
 const banMsg = a => 'Аккаунт заблокирован ' + (a.ban.until ? 'до ' + new Date(a.ban.until).toLocaleString('ru-RU') : 'навсегда') + '. Причина: ' + (a.ban.reason || 'не указана');
-const pub = a => ({ admin: ADMINS.has(String(a.nick).toLowerCase()), nick: a.nick, coins: a.coins, owned: a.owned.slice(), eq: { ...a.eq }, pets: { ...a.pets }, seen: (a.seen || []).slice(), adel: !!a.adel, email: a.email ? maskEmail(a.email) : null });
+const pub = a => ({ admin: ADMINS.has(String(a.nick).toLowerCase()), nick: a.nick, coins: a.coins, owned: a.owned.slice(), eq: { ...a.eq }, pets: { ...a.pets }, seen: (a.seen || []).slice(), adel: !!a.adel, freeBundleClaimed: a.freeBundleClaimed === true, email: a.email ? maskEmail(a.email) : null });
 
 // ===================== HTTP =====================
 // ---- обновления: версия считается САМА по датам файлов игры (server.js и public/). Ничего менять вручную не нужно.
@@ -551,7 +551,7 @@ H.register = async (ws, m) => {
   if (!take('reg:' + ws.ip, 10 / 3600, 10)) throw new Err('Слишком много регистраций с этого адреса. Попробуй позже.');
   const pw = await hashPw(pass);
   if (DB.accounts[key] || SKEL.has(sk)) throw new Err('Этот ник уже занят.');   // повторная проверка: за время хэширования мог зарегистрироваться другой
-  const a = { nick, pw, created: Date.now(), coins: 25, owned: [], eq: {}, pets: nul(), seen: [], adel: false, lastLogin: Date.now(), fr: [], inc: [], out: [] };
+  const a = { nick, pw, created: Date.now(), coins: 25, owned: [], eq: {}, pets: nul(), seen: [], adel: false, freeBundleClaimed: false, lastLogin: Date.now(), fr: [], inc: [], out: [] };
   DB.accounts[key] = a; SKEL.set(sk, key);
   const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key);
   return { token, me: pub(a) };
@@ -746,14 +746,34 @@ function cleanParts(v) {
 function normItem(id, it) {
   if (!it || typeof it !== 'object' || !ISLOTS.has(it.slot) || typeof it.owner !== 'string') return null;
   const r = { name: clean(it.name, 30) || 'Вещь', slot: it.slot, owner: it.owner, price: Math.floor(num(it.price, 0, MAX_PRICE, 0)), created: +it.created || Date.now(), sales: Math.max(0, Math.floor(+it.sales || 0)), rep: Array.isArray(it.rep) ? it.rep.filter(x => typeof x === 'string').slice(0, 10) : [] };
+  if (typeof it.model === 'string' && /^ff_[a-z0-9_]{1,40}$/.test(it.model)) r.model = it.model;
+  if (it.limited === true) r.limited = true;
+  if (typeof it.bundleId === 'string' && /^[a-z0-9_-]{1,24}$/.test(it.bundleId)) r.bundleId = it.bundleId;
   if (it.slot === 'shirt' || it.slot === 'pants') { if (typeof it.tex === 'string' && it.tex.length <= MAX_TEX && TEX_RE.test(it.tex)) r.tex = it.tex; else return null }
   else { const p = cleanParts(it.parts); if (!p) return null; r.parts = p }
   return r;
 }
-const itemVisible = it => it && it.rep.length < 3;
-const itemPub = (id, it) => { const o = { id, name: it.name, slot: it.slot, owner: it.owner, price: it.price, sales: it.sales }; if (it.parts) o.parts = it.parts; if (it.tex) o.tx = 1; return o };
+const itemVisible = it => it && (it.bundleId || it.rep.length < 3);
+const itemPub = (id, it) => { const o = { id, name: it.name, slot: it.slot, owner: it.owner, price: it.price, sales: it.sales }; if (it.parts) o.parts = it.parts; if (it.tex) o.tx = 1; if (it.model) o.model = it.model; if (it.limited) o.limited = true; if (it.bundleId) o.bundleId = it.bundleId; return o };
 (function normalizeItems() { const m = nul(); for (const id of Object.keys(DB.items)) { const it = normItem(id, DB.items[id]); if (it) { m[id] = it; if (DB.accounts[it.owner.toLowerCase()]) OWN_FREE[id] = 1 } } DB.items = m })();
-const itemUsable = (a, k, key) => { const id = key.slice(2), it = Object.hasOwn(DB.items, id) ? DB.items[id] : null; return it && itemVisible(it) && (k === it.slot) && (it.owner.toLowerCase() === a.nick.toLowerCase() || it.price === 0 || a.owned.includes(key)) ? it : null };
+
+// Fast Food Bundle — authoritative catalogue and ownership checks stay on this server.
+const FASTFOOD_BUNDLE = { id: 'fastfood', price: 200, items: [
+  { id: 'ffkfc1', name: 'KFC Dominus', slot: 'hat', model: 'ff_kfc_dominus' },
+  { id: 'ffmcd1', name: "McDonald's Dominus", slot: 'acc', model: 'ff_mcdonalds_dominus' },
+  { id: 'ffpizza1', name: 'Pizza Box - Domino’s', slot: 'hat', model: 'ff_pizza_dominus' }
+] };
+for (const item of FASTFOOD_BUNDLE.items) {
+  const raw = { name: item.name, slot: item.slot, owner: 'VoxelBlox', price: 0, created: 1795896000000, sales: 0, rep: [], parts: [[0, 0.5, 0, 0.1, 0.1, 0.1, '#ffffff']], model: item.model, limited: true, bundleId: FASTFOOD_BUNDLE.id };
+  const previous = DB.items[item.id];
+  const normalized = normItem(item.id, { ...(previous || {}), ...raw });
+  if (normalized) {
+    DB.items[item.id] = normalized;
+    if (!previous || !previous.model || !previous.limited || previous.bundleId !== FASTFOOD_BUNDLE.id) dirty('i', item.id);
+  }
+}
+const FASTFOOD_ITEM_IDS = new Set(FASTFOOD_BUNDLE.items.map(x => x.id));
+const itemUsable = (a, k, key) => { const id = key.slice(2), it = Object.hasOwn(DB.items, id) ? DB.items[id] : null; return it && itemVisible(it) && (k === it.slot) && (it.bundleId ? a.owned.includes(key) : (it.owner.toLowerCase() === a.nick.toLowerCase() || it.price === 0 || a.owned.includes(key))) ? it : null };
 
 H['item.create'] = async (ws, m) => {
   const a = need(ws); rateUser(ws, 'icre', 0.05, 8);
@@ -770,7 +790,7 @@ H['item.list'] = async (ws, m) => {
   need(ws); rateUser(ws, 'ilist', 2, 8);
   const scope = m.scope === 'mine' ? 'mine' : m.scope === 'owned' ? 'owned' : 'all', a = DB.accounts[ws.u];
   const slot = typeof m.slot === 'string' && ISLOTS.has(m.slot) ? m.slot : null;
-  let ids = Object.keys(DB.items).filter(id => { const it = DB.items[id]; if (slot && it.slot !== slot) return false; if (scope === 'mine') return it.owner.toLowerCase() === ws.u; if (scope === 'owned') return a.owned.includes('u:' + id); return itemVisible(it) });
+  let ids = Object.keys(DB.items).filter(id => { const it = DB.items[id]; if (slot && it.slot !== slot) return false; if (scope === 'mine') return it.owner.toLowerCase() === ws.u; if (scope === 'owned') return a.owned.includes('u:' + id); if (it.bundleId) return false; return itemVisible(it) });
   ids.sort((x, y) => DB.items[y].created - DB.items[x].created);
   const page = Math.max(0, Math.floor(+m.page || 0)); ids = ids.slice(page * 48, page * 48 + 49);
   const more = ids.length > 48; return { items: ids.slice(0, 48).map(id => itemPub(id, DB.items[id])), more };
@@ -879,6 +899,32 @@ H['admin.place.delete'] = async (ws, m) => {
   delete DB.places[id]; dirty('p', id); placesChanged(); return 1;
 };
 
+H['bundle.info'] = async (ws) => {
+  const a = need(ws); rateUser(ws, 'binfo', 2, 8);
+  return { id: FASTFOOD_BUNDLE.id, price: FASTFOOD_BUNDLE.price,
+    items: FASTFOOD_BUNDLE.items.map(x => itemPub(x.id, DB.items[x.id])),
+    owned: FASTFOOD_BUNDLE.items.filter(x => a.owned.includes('u:' + x.id)).map(x => x.id),
+    freeBundleClaimed: a.freeBundleClaimed === true };
+};
+H['bundle.buy'] = async (ws) => {
+  const a = need(ws); rateUser(ws, 'bbuy', 0.2, 3);
+  const keys = FASTFOOD_BUNDLE.items.map(x => 'u:' + x.id);
+  if (keys.every(k => a.owned.includes(k))) return pub(a);
+  if (a.coins < FASTFOOD_BUNDLE.price) throw new Err('Не хватает монет. Fast Food Bundle стоит 200 монет.');
+  a.coins -= FASTFOOD_BUNDLE.price;
+  for (const k of keys) if (!a.owned.includes(k)) a.owned.push(k);
+  dirty('a', ws.u); return pub(a);
+};
+H['bundle.free'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'bfree', 0.2, 3);
+  const id = typeof m.item === 'string' ? m.item : '';
+  if (!FASTFOOD_ITEM_IDS.has(id)) throw new Err('Выбери предмет из Fast Food Bundle.');
+  if (a.freeBundleClaimed === true) throw new Err('Бесплатный выбор уже использован для всех бандлов.');
+  const key = 'u:' + id;
+  if (a.owned.includes(key)) throw new Err('Этот предмет у тебя уже есть. Выбери другой.');
+  a.owned.push(key); a.freeBundleClaimed = true; dirty('a', ws.u); return pub(a);
+};
+
 H.shop = async (ws, m) => {
   const a = need(ws); rateUser(ws, 'shop', 3, 6);
   const k = m.k, val = m.val === undefined ? null : m.val;
@@ -893,6 +939,7 @@ H.shop = async (ws, m) => {
   if (typeof val === 'string' && UKEY.test(val)) {          // вещь, созданная игроком
     const id = val.slice(2), it = Object.hasOwn(DB.items, id) ? DB.items[id] : null;
     if (!it || !itemVisible(it) || it.slot !== k) throw new Err('Вещь не найдена.');
+    if (it.bundleId && !a.owned.includes(val)) throw new Err('Сначала получи эту вещь через Fast Food Bundle.');
     const own = it.owner.toLowerCase() === ws.u;
     if (!own && it.price > 0 && !a.owned.includes(val)) {
       if (a.coins < it.price) throw new Err('Не хватает монет.');
