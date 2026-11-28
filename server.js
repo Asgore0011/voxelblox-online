@@ -211,12 +211,11 @@ async function initTursoStore() {
   const meta = await tursoExecute('SELECT value FROM voxelblox_meta WHERE key = ?', ['initialized'], true);
   const initialized = meta.rows && meta.rows[0] ? hranaValue(meta.rows[0][0]) : null;
   if (initialized !== '1') {
-    const countResult = await tursoExecute('SELECT COUNT(*) FROM voxelblox_records', [], true);
-    const remoteCount = countResult.rows && countResult.rows[0] ? Number(hranaValue(countResult.rows[0][0])) : 0;
     const legacy = currentTursoRecords();
-    if (legacy.length && remoteCount === 0) {
+    // Повторный импорт безопасен благодаря UPSERT; это завершает перенос, если прошлый запуск оборвался посередине.
+    if (legacy.length) {
       await tursoWriteRecords(legacy);
-      log('Turso: перенесены локальные записи:', legacy.length);
+      log('Turso: локальные записи проверены/перенесены:', legacy.length);
     }
     await tursoExecute("INSERT INTO voxelblox_meta(key, value) VALUES ('initialized', '1') ON CONFLICT(key) DO UPDATE SET value = '1'", [], false);
   }
