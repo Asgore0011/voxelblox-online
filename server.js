@@ -270,6 +270,8 @@ function normAccount(key, a) {
     const it = shopItem(k, v);
     if (it && (it[2] === 0 || r.owned.includes(shopKey(k, v)))) r.eq[k] = v;
   }
+  // Hats and face accessories share one headwear slot. Keep the face accessory in legacy saves.
+  if (r.eq.acc) delete r.eq.hat;
   // Existing and new accounts get the free starter outfit when a slot is empty.
   for (const [k, v] of [['shirt', 'blue'], ['pants', 'black'], ['hair', 'brown']]) {
     const it = shopItem(k, v);
@@ -1133,6 +1135,7 @@ H.shop = async (ws, m) => {
       a.coins -= it.price; a.owned.push(val); it.sales++; dirty('i', id);
       const cr = DB.accounts[it.owner.toLowerCase()]; if (cr) { cr.coins += Math.floor(it.price * 0.7); dirty('a', it.owner.toLowerCase()) }
     }
+    if (k === 'hat') delete a.eq.acc; else if (k === 'acc') delete a.eq.hat;
     a.eq[k] = val; dirty('a', ws.u); return pub(a);
   }
   const it = typeof val === 'string' ? shopItem(k, val) : null;
@@ -1142,6 +1145,7 @@ H.shop = async (ws, m) => {
     if (a.coins < it[2]) throw new Err('Не хватает монет.');
     a.coins -= it[2]; a.owned.push(key);
   }
+  if (k === 'hat') delete a.eq.acc;
   a.eq[k] = val;
   dirty('a', ws.u); return pub(a);
 };
