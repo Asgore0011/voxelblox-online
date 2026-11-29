@@ -774,7 +774,7 @@ H.me = async ws => pub(need(ws));
 // Почта считается привязанной ТОЛЬКО после ввода 6-значного кода, присланного на неё: так никто не может привязать чужой адрес.
 // Сбросить пароль можно только через подтверждённую почту аккаунта; код живёт 10 минут, 5 попыток, одноразовый.
 const SMTP = { host: process.env.SMTP_HOST || '', port: +process.env.SMTP_PORT || 465, user: process.env.SMTP_USER || '', pass: process.env.SMTP_PASS || '' };
-SMTP.from = process.env.SMTP_FROM || SMTP.user || 'no-reply@voxelblox.local';
+SMTP.from = process.env.SMTP_FROM || SMTP.user || '';
 SMTP.secure = process.env.SMTP_SECURE != null ? process.env.SMTP_SECURE === '1' : SMTP.port === 465;
 const b64 = s => Buffer.from(s, 'utf8').toString('base64');
 const addrOnly = s => (/<([^>]+)>/.exec(s) || [null, s])[1].trim();
@@ -820,8 +820,24 @@ function smtpSend(to, subject, text) {
   });
 }
 async function sendMail(to, subject, text) {
-  if (!SMTP.host) { log('[ПОЧТА не настроена — SMTP_HOST не задан] кому:', to, '|', subject, '\n' + text); return false }
-  await smtpSend(to, subject, text); return true;
+  if (!SMTP.host) {
+    const e = new Error('SMTP_HOST не задан');
+    e.code = 'smtp_not_configured';
+    throw e;
+  }
+  const fromAddress = addrOnly(SMTP.from);
+  if (!fromAddress || !EMAIL_RE.test(fromAddress) || /[\\r\\n]/.test(SMTP.from)) {
+    const e = new Error('SMTP_FROM не задан или имеет неверный формат');
+    e.code = 'smtp_bad_config';
+    throw e;
+  }
+  if ((SMTP.user && !SMTP.pass) || (!SMTP.user && SMTP.pass)) {
+    const e = new Error('SMTP_USER и SMTP_PASS должны быть заданы вместе');
+    e.code = 'smtp_bad_config';
+    throw e;
+  }
+  await smtpSend(to, subject, text);
+  return true;
 }
 const MAIL_TX = {
   verify: { en: ['VoxelBlox: confirm your email', c => 'Your VoxelBlox confirmation code: ' + c + '\n\nEnter it in Settings → Account to link this email to your account.\nThe code works for 10 minutes. If you did not request it, just ignore this email.'],
@@ -861,7 +877,14 @@ H['email.set'] = async (ws, m) => {   // шаг 1: отправить код н�
   if (!take('emset:' + ws.u, 1 / 60, 1)) throw new Err('Подожди минуту перед следующим письмом.');
   if (!take('emto:' + email, 5 / 3600, 5) || !take('emip:' + ws.ip, 20 / 3600, 20)) throw new Err('Слишком много писем. Попробуй позже.');
   const code = issueCode('v:' + ws.u, email), tx = MAIL_TX.verify[langOf(m)];
-  try { await sendMail(email, tx[0], tx[1](code)) } catch (e) { MAILV.delete('v:' + ws.u); log('Не удалось отправить письмо:', e.message); throw new Err('Не удалось отправить письмо. Проверь адрес или попробуй позже.') }
+  try { await sendMail(email, tx[0], tx[1](code)) } catch (e) {
+    MAILV.delete('v:' + ws.u);
+    log('Не удалось отправить письмо:', e && e.code || 'smtp_error', e && e.message || '');
+    if (e && (e.code === 'smtp_not_configured' || e.code === 'smtp_bad_config')) {
+      throw new Err('Отправка почты не настроена на сервере. Администратору нужно добавить корректные SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS и SMTP_FROM.', 'mail_not_configured');
+    }
+    throw new Err('Не удалось отправить письмо. Проверь адрес или попробуй позже.', 'mail_send_failed');
+  }
   return { sent: true };
 };
 H['email.verify'] = async (ws, m) => {   // шаг 2: ввести код — почта привязана
@@ -1505,6 +1528,8 @@ process.on('SIGTERM', () => { void shutdown() });
 async function startServer() {
   if (TURSO_ENABLED) await initTursoStore();
   normalizeAll();
+  if (!SMTP.host) log('SMTP не настроен: подтверждение e-mail и восстановление пароля не смогут отправлять письма.');
+  else if (!SMTP.from || !EMAIL_RE.test(addrOnly(SMTP.from))) log('SMTP настроен неполностью: проверь SMTP_FROM.');
   srv.listen(PORT, () => log('VoxelBlox: http://localhost:' + PORT + '  (аккаунтов: ' + Object.keys(DB.accounts).length + ', плейсов: ' + Object.keys(DB.places).length + ')'));
 }
 if (require.main === module) {
