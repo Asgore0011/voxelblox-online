@@ -281,6 +281,14 @@ function normAccount(key, a) {
   if (typeof eq.hc === 'string' && /^#[0-9a-f]{6}$/i.test(eq.hc)) r.eq.hc = eq.hc.toLowerCase();
   if (a.lastLogin) r.lastLogin = +a.lastLogin || 0;
   if (typeof a.email === 'string' && a.email.length <= 120 && EMAIL_RE.test(a.email)) r.email = a.email.toLowerCase();   // только подтверждённая кодом
+  r.donationOrders = Array.isArray(a.donationOrders) ? a.donationOrders.filter(o => o && typeof o === 'object'
+    && typeof o.code === 'string' && /^VBX-[A-F0-9]{16}$/.test(o.code)
+    && ['pending', 'paid', 'expired'].includes(o.status)
+    && Object.hasOwn(DONATION_PACKS, o.pack)).slice(-30).map(o => ({
+      code: o.code, pack: o.pack, amount: DONATION_PACKS[o.pack].amount, coins: DONATION_PACKS[o.pack].coins,
+      status: o.status, createdAt: Math.max(0, +o.createdAt || 0), expiresAt: Math.max(0, +o.expiresAt || 0),
+      ...(o.status === 'paid' && o.donationId != null ? { donationId: String(o.donationId).slice(0, 80), paidAt: Math.max(0, +o.paidAt || 0) } : {})
+    })) : [];
   const ids = v => Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string' && x.length <= 16))].slice(0, 300) : [];
   r.fr = ids(a.fr); r.inc = ids(a.inc); r.out = ids(a.out);   // друзья, входящие и исходящие запросы (ключи аккаунтов)
   return r;
@@ -820,8 +828,9 @@ function smtpSend(to, subject, text) {
   });
 }
 async function sendMail(to, subject, text) {
-  if (!SMTP.host) { log('[ПОЧТА не настроена — SMTP_HOST не задан] кому:', to, '|', subject, '\n' + text); return false }
-  await smtpSend(to, subject, text); return true;
+  if (!SMTP.host) throw new Error('SMTP_HOST не настроен на сервере.');
+  await smtpSend(to, subject, text);
+  return true;
 }
 const MAIL_TX = {
   verify: { en: ['VoxelBlox: confirm your email', c => 'Your VoxelBlox confirmation code: ' + c + '\n\nEnter it in Settings → Account to link this email to your account.\nThe code works for 10 minutes. If you did not request it, just ignore this email.'],
@@ -856,6 +865,7 @@ H['email.set'] = async (ws, m) => {   // шаг 1: отправить код н�
   secureAuthOnly(ws); const a = need(ws); const email = normEmail(m.email);
   if (email.length > 120 || !EMAIL_RE.test(email)) throw new Err('Введи правильный адрес почты.');
   await needPw(ws, a, m.pass);
+  if (!SMTP.host) throw new Err('Отправка писем не настроена на сервере. Обратись к разработчику.');
   if (a.email === email) throw new Err('Эта почта уже привязана к твоему аккаунту.');
   if (EMAILS.has(email)) throw new Err('Эта почта уже привязана к другому аккаунту.');
   if (!take('emset:' + ws.u, 1 / 60, 1)) throw new Err('Подожди минуту перед следующим письмом.');
@@ -910,7 +920,124 @@ H['pw.reset'] = async (ws, m) => {
 };
 
 
-// ===================== вещи, созданные игроками =====================
+// ===================== монеты через DonationAlerts =====================
+// Пакеты и цены определяются только сервером. Клиент не может сам назначить себе сумму/монеты.
+const DONATION_PACKS = Object.freeze({
+  coins100: { coins: 100, amount: 79 },
+  coins200: { coins: 200, amount: 159 },
+  coins500: { coins: 500, amount: 400 },
+  coins700: { coins: 700, amount: 640 },
+  coins1000: { coins: 1000, amount: 900 }
+});
+const DA_ACCESS_TOKEN = String(process.env.DONATIONALERTS_ACCESS_TOKEN || '').trim();
+const DA_DONATION_URL = String(process.env.DONATIONALERTS_DONATION_URL || 'https://www.donationalerts.com/r/asgore0011').trim();
+const DA_POLL_MS = Math.max(15000, Math.min(60000, Number(process.env.DONATIONALERTS_POLL_MS) || 20000));
+let daPollTimer = null, daPolling = false;
+
+H['donation.order'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'donation-order', 1 / 30, 2);
+  if (!DA_ACCESS_TOKEN) throw new Err('Покупка монет пока не подключена. DonationAlerts ещё не настроен на сервере.');
+  const pack = typeof m.pack === 'string' ? DONATION_PACKS[m.pack] : null;
+  if (!pack) throw new Err('Неизвестный пакет монет.');
+  const now = Date.now();
+  a.donationOrders = Array.isArray(a.donationOrders) ? a.donationOrders.filter(o =>
+    o && typeof o === 'object' && (o.status === 'paid' ? (+o.paidAt || 0) > now - 30 * 864e5 : (+o.expiresAt || 0) > now)
+  ).slice(-30) : [];
+  if (a.donationOrders.filter(o => o.status === 'pending' && o.expiresAt > now).length >= 5) {
+    throw new Err('У тебя уже есть 5 ожидающих заказов. Дождись оплаты или окончания срока их действия.');
+  }
+  const code = 'VBX-' + crypto.randomBytes(8).toString('hex').toUpperCase();
+  const order = { code, pack: m.pack, amount: pack.amount, coins: pack.coins, status: 'pending', createdAt: now, expiresAt: now + 60 * 60e3 };
+  a.donationOrders.push(order); dirty('a', ws.u);
+  return { code, pack: m.pack, amount: pack.amount, currency: 'RUB', coins: pack.coins, donationUrl: DA_DONATION_URL, expiresAt: order.expiresAt };
+};
+
+H['donation.status'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'donation-status', 1, 6);
+  const code = typeof m.code === 'string' ? m.code.trim().toUpperCase() : '';
+  const order = (a.donationOrders || []).find(o => o.code === code);
+  if (!order) throw new Err('Заказ не найден или срок его хранения закончился.');
+  if (order.status === 'pending' && order.expiresAt <= Date.now()) {
+    order.status = 'expired'; dirty('a', ws.u);
+  }
+  return { code: order.code, status: order.status, amount: order.amount, currency: 'RUB', coins: order.coins, paidAt: order.paidAt || null };
+};
+
+async function pollDonationAlerts() {
+  if (!DA_ACCESS_TOKEN || daPolling) return;
+  daPolling = true;
+  try {
+    for (let page = 1; page <= 3; page++) {
+      const url = 'https://www.donationalerts.com/api/v1/alerts/donations?page=' + page;
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: { Authorization: 'Bearer ' + DA_ACCESS_TOKEN, Accept: 'application/json' },
+        signal: AbortSignal.timeout(12000)
+      });
+      if (response.status === 401 || response.status === 403) {
+        log('DonationAlerts: API отклонил токен или не выдан scope oauth-donation-index.');
+        break;
+      }
+      if (!response.ok) throw new Error('DonationAlerts API HTTP ' + response.status);
+      const payload = await response.json();
+      const donations = Array.isArray(payload && payload.data) ? payload.data : [];
+      for (const donation of donations) {
+        if (!donation || String(donation.name || 'donation') !== 'donation') continue;
+        const donationId = String(donation.id == null ? '' : donation.id);
+        if (!donationId || donationId.length > 80) continue;
+        const message = String(donation.message || '').toUpperCase();
+        const match = message.match(/\bVBX-[A-F0-9]{16}\b/);
+        if (!match) continue;
+        const code = match[0];
+        let target = null, targetKey = '';
+        for (const key of Object.keys(DB.accounts)) {
+          const account = DB.accounts[key];
+          const orders = Array.isArray(account.donationOrders) ? account.donationOrders : [];
+          const order = orders.find(o => o.code === code && o.status === 'pending');
+          if (order) { target = { account, order }; targetKey = key; break; }
+        }
+        if (!target) continue;
+        const order = target.order, amount = Number(donation.amount);
+        if (order.expiresAt <= Date.now() || String(donation.currency || '').toUpperCase() !== 'RUB'
+          || !Number.isFinite(amount) || Math.round(amount * 100) !== order.amount * 100) continue;
+        // Один DonationAlerts ID разрешено зачесть только один раз, даже если событие повторно попадёт в API.
+        let alreadyUsed = false;
+        for (const key of Object.keys(DB.accounts)) {
+          if ((DB.accounts[key].donationOrders || []).some(o => o.status === 'paid' && String(o.donationId || '') === donationId)) {
+            alreadyUsed = true; break;
+          }
+        }
+        if (alreadyUsed) continue;
+        order.status = 'paid'; order.donationId = donationId; order.paidAt = Date.now();
+        target.account.coins = Math.max(0, Math.floor(+target.account.coins || 0)) + order.coins;
+        dirty('a', targetKey);
+        for (const client of wss.clients) {
+          if (client.u === targetKey) send(client, { t: 'notif', kind: 'donation-paid', coins: order.coins, balance: target.account.coins, code });
+        }
+        log('DonationAlerts: начислено', order.coins, 'монет; account key:', targetKey, 'donation id:', donationId);
+      }
+      const lastPage = Math.min(3, Math.max(1, Number(payload && payload.meta && payload.meta.last_page) || 1));
+      if (page >= lastPage || donations.length === 0) break;
+    }
+  } catch (e) {
+    log('DonationAlerts: ошибка проверки уведомлений:', e && e.message || String(e));
+  } finally {
+    daPolling = false;
+  }
+}
+
+function startDonationAlertsPolling() {
+  if (!DA_ACCESS_TOKEN) {
+    log('DonationAlerts отключён: задайте DONATIONALERTS_ACCESS_TOKEN в переменных окружения сервера.');
+    return;
+  }
+  log('DonationAlerts: polling включён, интервал ' + DA_POLL_MS + ' мс.');
+  void pollDonationAlerts();
+  daPollTimer = setInterval(() => { void pollDonationAlerts() }, DA_POLL_MS);
+  daPollTimer.unref();
+}
+
+//// ===================== вещи, созданные игроками =====================
 const ISLOTS = new Set(['hair', 'hat', 'acc', 'shirt', 'pants']), MAX_ITEMS_PER_USER = 30, MAX_PRICE = 500, MAX_PARTS = 24, MAX_TEX = 90000;
 const TEX_RE = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+\/]+={0,2})$/;
 function cleanParts(v) {
@@ -1505,7 +1632,12 @@ process.on('SIGTERM', () => { void shutdown() });
 async function startServer() {
   if (TURSO_ENABLED) await initTursoStore();
   normalizeAll();
-  srv.listen(PORT, () => log('VoxelBlox: http://localhost:' + PORT + '  (аккаунтов: ' + Object.keys(DB.accounts).length + ', плейсов: ' + Object.keys(DB.places).length + ')'));
+  if (!SMTP.host) log('SMTP не настроен: привязка почты и сброс пароля не смогут отправить письма.');
+  else log('SMTP настроен для отправки почты.');
+  srv.listen(PORT, () => {
+    log('VoxelBlox: http://localhost:' + PORT + '  (аккаунтов: ' + Object.keys(DB.accounts).length + ', плейсов: ' + Object.keys(DB.places).length + ')');
+    startDonationAlertsPolling();
+  });
 }
 if (require.main === module) {
   startServer().catch(e => { log('Не удалось запустить сервер:', e && e.message || e); process.exit(1) });
