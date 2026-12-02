@@ -595,6 +595,7 @@ function versionInfo() {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json; charset=utf-8' };
 const SEC_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
   'Content-Security-Policy': "frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'", 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' };
+let donationHealthCheckAt = 0;
 const srv = http.createServer((q, r) => {
   try {
     if (q.method !== 'GET' && q.method !== 'HEAD') { r.writeHead(405, { Allow: 'GET, HEAD', ...SEC_HEADERS }); return r.end() }
@@ -602,6 +603,25 @@ const srv = http.createServer((q, r) => {
     if (isSecure(q)) SEC_HEADERS['Strict-Transport-Security'] = 'max-age=15552000';
     let u; try { u = decodeURIComponent(String(q.url).split('?')[0].split('#')[0]) } catch { r.writeHead(400, SEC_HEADERS); return r.end('Bad request') }
     if (u.includes('\0')) { r.writeHead(400, SEC_HEADERS); return r.end('Bad request') }
+    if (u === '/donation-healthz') {
+      if (Date.now() - donationHealthCheckAt < 10000) {
+        r.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...SEC_HEADERS });
+        return r.end(JSON.stringify({ ok: false, state: 'rate_limited' }));
+      }
+      donationHealthCheckAt = Date.now();
+      assertDonationAlertsReady().then(() => {
+        if (r.destroyed) return;
+        r.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...SEC_HEADERS });
+        r.end(JSON.stringify({ ok: true, state: 'connected' }));
+      }).catch(e => {
+        if (r.destroyed) return;
+        const message = String(e && e.message || 'DonationAlerts check failed').slice(0, 180);
+        const state = !DONATIONALERTS_ACCESS_TOKEN ? 'missing' : /HTTP 401|HTTP 403/.test(message) ? 'rejected' : 'error';
+        r.writeHead(state === 'error' ? 502 : 503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...SEC_HEADERS });
+        r.end(JSON.stringify({ ok: false, state, message }));
+      });
+      return;
+    }
     if (u === '/healthz') { r.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', ...SEC_HEADERS }); return r.end('ok') }
     if (u === '/version.json') { r.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', ...SEC_HEADERS }); return r.end(JSON.stringify(versionInfo())) }
     if (u.startsWith('/icon/')) {
