@@ -958,7 +958,7 @@ const itemPub = (id, it) => { const o = { id, name: it.name, slot: it.slot, owne
 (function normalizeItems() { const m = nul(); for (const id of Object.keys(DB.items)) { const it = normItem(id, DB.items[id]); if (it) { m[id] = it; if (DB.accounts[it.owner.toLowerCase()]) OWN_FREE[id] = 1 } } DB.items = m })();
 
 // Fast Food Bundle — authoritative catalogue and ownership checks stay on this server.
-const FASTFOOD_EXPIRES_AT = Date.UTC(2026, 11, 9, 9, 48, 0); // Seven-day window from 2026-12-02 15:48 UTC+03.
+const FASTFOOD_EXPIRES_AT = Date.UTC(2026, 11, 9, 13, 0, 3); // Seven days from 2026-12-02 16:00:03 UTC+03.
 const FASTFOOD_BUNDLE = { id: 'fastfood', price: 200, expiresAt: FASTFOOD_EXPIRES_AT, items: [
   { id: 'ffpizza1', name: 'Pizza Box - Domino’s', slot: 'hat', model: 'ff_pizza_dominus' },
   { id: 'ffgrimace1', name: 'Grimace Shake', slot: 'acc', model: 'ff_grimace_shake' }
