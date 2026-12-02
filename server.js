@@ -1549,12 +1549,17 @@ async function assertDonationAlertsReady() {
     });
     if (response.status === 401 || response.status === 403) {
       donationAuthWarned = true;
-      throw new Err('Токен DonationAlerts недействителен или не имеет права oauth-donation-index. Оплата пока отключена.');
+      log('DonationAlerts: OAuth-проверка отклонена API (HTTP ' + response.status + '). Нужен действующий access_token со scope oauth-donation-index; refresh_token и client_secret не подходят.');
+      throw new Err('DonationAlerts отклонил access token (HTTP ' + response.status + '). В Render нужен действующий OAuth access token со scope oauth-donation-index, не refresh_token и не client_secret.');
     }
-    if (!response.ok) throw new Err('DonationAlerts временно недоступен (HTTP ' + response.status + '). Попробуй позже.');
+    if (!response.ok) {
+      log('DonationAlerts: проверка API не прошла (HTTP ' + response.status + ').');
+      throw new Err('DonationAlerts временно недоступен (HTTP ' + response.status + '). Попробуй позже.');
+    }
     donationAuthWarned = false;
   } catch (e) {
     if (e instanceof Err) throw e;
+    log('DonationAlerts: ошибка OAuth-проверки:', String(e && e.message || e).slice(0, 160));
     throw new Err('Не удалось проверить подключение DonationAlerts: ' + String(e && e.message || e).slice(0, 120));
   }
 }
