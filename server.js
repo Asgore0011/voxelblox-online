@@ -410,7 +410,7 @@ function normCommunity(raw) {
     const a = { id: typeof x.id === 'string' ? x.id.slice(0, 40) : crypto.randomBytes(8).toString('hex'),
       title: clean(x.title, 100), body: cleanCommunityText(x.body, 1800), author: clean(x.author, 16) || 'Developer',
       created: Math.max(0, +x.created || Date.now()) };
-    if (typeof x.image === 'string' && x.image.length <= 700000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(x.image)) a.image = x.image;
+    if (typeof x.image === 'string' && x.image.length <= 2800000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(x.image)) a.image = x.image;
     return a;
   }).filter(x => x.title && x.body);
   return { enabled: raw.enabled === true, threads, announcements };
@@ -437,7 +437,7 @@ function communityPlace(ws, m, allowOwnerWhenOff) {
 }
 function communityImage(value) {
   if (value == null || value === '') return null;
-  if (typeof value !== 'string' || value.length > 700000) throw new Err('Фотография слишком большая (максимум около 500 КБ после сжатия).');
+  if (typeof value !== 'string' || value.length > 2800000) throw new Err('Фотография слишком большая (максимум около 2 МБ после сжатия).');
   const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
   if (!m) throw new Err('Прикрепи изображение PNG, JPG или WebP.');
   const b = Buffer.from(m[2], 'base64'), type = m[1];
@@ -456,7 +456,7 @@ function normPlace(id, p) {
   r.community = normCommunity(p.community);
   const ks = v => Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string' && x.length <= 16))].slice(0, 10) : [];
   r.col = ks(p.col); r.inv = ks(p.inv); r.rev = Math.max(0, Math.floor(+p.rev || 0));   // соавторы, приглашения, версия сохранения
-  if (typeof p.icon === 'string' && p.icon.length <= 700000 && ICON_RE.test(p.icon)) { r.icon = p.icon; r.iconV = +p.iconV || 1 }
+  if (typeof p.icon === 'string' && p.icon.length <= 2800000 && ICON_RE.test(p.icon)) { r.icon = p.icon; r.iconV = +p.iconV || 1 }
   if (r.objs === '[]' && typeof p.blocks === 'string') { // старый блочный формат
     try { const b = JSON.parse(p.blocks); if (Array.isArray(b) && b.length <= 20000) r.blocks = JSON.stringify(b.filter(x => Array.isArray(x) && x.length >= 3).map(x => [num(x[0], -5000, 5000, 0), num(x[1], -5000, 5000, 0), num(x[2], -5000, 5000, 0), Math.floor(num(x[3], 0, 9, 0))])) } catch { }
   }
@@ -1376,7 +1376,7 @@ H['place.icon'] = async (ws, m) => {
   if (p.owner.toLowerCase() !== ws.u) throw new Err('Это не твой плейс.');
   if (m.icon === null) { delete p.icon; delete p.iconV }
   else {
-    if (typeof m.icon !== 'string' || m.icon.length > 700000) throw new Err('Аватарка слишком большая (максимум около 500 КБ после сжатия).');
+    if (typeof m.icon !== 'string' || m.icon.length > 2800000) throw new Err('Аватарка слишком большая (максимум около 2 МБ после сжатия).');
     const x = ICON_RE.exec(m.icon); if (!x) throw new Err('Нужна картинка JPG, PNG или WebP.');
     const b = Buffer.from(x[2], 'base64'), t = x[1];
     const good = t === 'jpeg' ? (b[0] === 0xff && b[1] === 0xd8) : t === 'png' ? (b[0] === 0x89 && b[1] === 0x50) : (b.subarray(0, 4).toString() === 'RIFF' && b.subarray(8, 12).toString() === 'WEBP');
