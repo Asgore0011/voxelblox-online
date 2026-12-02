@@ -73,6 +73,16 @@ function rollPet() { let x = crypto.randomInt(EGG_W); for (const p of EGG.pets) 
 const UKEY = /^u:[a-z0-9]{6,24}$/, OWN_FREE = Object.create(null);   // OWN_FREE: заполняется своими вещами (бесплатно для автора)
 const SHOP_KEYS = new Set(SHOP.filter(i => i[2] > 0).map(i => shopKey(i[0], i[1])));
 
+// DonationAlerts coin packs are fixed on the server; clients cannot choose arbitrary credit amounts.
+const DONATION_PACKS = Object.freeze([
+  { coins: 100, rub: 79 }, { coins: 200, rub: 159 }, { coins: 500, rub: 400 },
+  { coins: 700, rub: 640 }, { coins: 1000, rub: 900 }
+]);
+const DONATION_PACK_BY_COINS = new Map(DONATION_PACKS.map(p => [p.coins, p]));
+const DONATIONALERTS_ACCESS_TOKEN = String(process.env.DONATIONALERTS_ACCESS_TOKEN || '').trim();
+const DONATE_URL = 'https://www.donationalerts.com/r/asgore0011';
+const DONATION_ORDER_TTL_MS = 24 * 60 * 60 * 1000;
+
 // ===================== очистка текста =====================
 const BAD_CHARS = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff\\ufff9-\\ufffb]', 'g');
 function clean(s, max) {
@@ -251,6 +261,18 @@ function normAccount(key, a) {
   if (!a || typeof a !== 'object') return null;
   const nick = typeof a.nick === 'string' && a.nick ? a.nick : key;
   const r = { nick, created: +a.created || Date.now(), coins: Number.isFinite(+a.coins) ? Math.max(0, Math.floor(+a.coins)) : 25, owned: [], eq: {}, pets: Object.create(null), seen: [], adel: a.adel === true, freeBundleClaimed: a.freeBundleClaimed === true };
+  r.donationOrders = (Array.isArray(a.donationOrders) ? a.donationOrders : []).slice(-20).map(o => {
+    if (!o || typeof o !== 'object') return null;
+    const pack = DONATION_PACK_BY_COINS.get(Math.floor(+o.coins));
+    const code = typeof o.code === 'string' && /^VXB-[A-F0-9]{12}$/.test(o.code) ? o.code : '';
+    const status = ['pending', 'paid', 'expired'].includes(o.status) ? o.status : 'pending';
+    if (!pack || !code) return null;
+    return { code, coins: pack.coins, rub: pack.rub, createdAt: Math.max(0, +o.createdAt || 0),
+      expiresAt: Math.max(0, +o.expiresAt || 0), status,
+      ...(typeof o.donationId === 'string' ? { donationId: o.donationId.slice(0, 64) } : {}),
+      ...(typeof o.paidAt === 'number' ? { paidAt: o.paidAt } : {}),
+      ...(typeof o.donor === 'string' ? { donor: clean(o.donor, 50) } : {}) };
+  }).filter(Boolean);
   const body = a.body && typeof a.body === 'object' ? a.body : {};
   r.body = { rig: body.rig === 'f' ? 'f' : 'm', c: {} };
   if (body.c && typeof body.c === 'object' && !Array.isArray(body.c)) for (const k of ['head', 'torso', 'armL', 'armR', 'legL', 'legR']) if (typeof body.c[k] === 'string' && /^#[0-9a-f]{6}$/i.test(body.c[k])) r.body.c[k] = body.c[k].toLowerCase();
@@ -932,13 +954,14 @@ function normItem(id, it) {
   return r;
 }
 const itemVisible = it => it && (it.bundleId || it.rep.length < 3);
-const itemPub = (id, it) => { const o = { id, name: it.name, slot: it.slot, owner: it.owner, price: it.price, sales: it.sales }; if (it.parts) o.parts = it.parts; if (it.tex) o.tx = 1; if (it.model) o.model = it.model; if (it.limited) o.limited = true; if (it.bundleId) o.bundleId = it.bundleId; if (it.bundleId === 'fastfood') o.expiresAt = Date.UTC(2026, 11, 5, 20, 0, 0); return o };
+const itemPub = (id, it) => { const o = { id, name: it.name, slot: it.slot, owner: it.owner, price: it.price, sales: it.sales }; if (it.parts) o.parts = it.parts; if (it.tex) o.tx = 1; if (it.model) o.model = it.model; if (it.limited) o.limited = true; if (it.bundleId) o.bundleId = it.bundleId; if (it.bundleId === 'fastfood') o.expiresAt = FASTFOOD_EXPIRES_AT; return o };
 (function normalizeItems() { const m = nul(); for (const id of Object.keys(DB.items)) { const it = normItem(id, DB.items[id]); if (it) { m[id] = it; if (DB.accounts[it.owner.toLowerCase()]) OWN_FREE[id] = 1 } } DB.items = m })();
 
 // Fast Food Bundle — authoritative catalogue and ownership checks stay on this server.
-const FASTFOOD_EXPIRES_AT = Date.UTC(2026, 11, 5, 20, 0, 0); // Seven days after the original drop start: 2026-11-28 20:00 UTC.
+const FASTFOOD_EXPIRES_AT = Date.UTC(2026, 11, 9, 9, 48, 0); // Seven-day window from 2026-12-02 15:48 UTC+03.
 const FASTFOOD_BUNDLE = { id: 'fastfood', price: 200, expiresAt: FASTFOOD_EXPIRES_AT, items: [
-  { id: 'ffpizza1', name: 'Pizza Box - Domino’s', slot: 'hat', model: 'ff_pizza_dominus' }
+  { id: 'ffpizza1', name: 'Pizza Box - Domino’s', slot: 'hat', model: 'ff_pizza_dominus' },
+  { id: 'ffgrimace1', name: 'Grimace Shake', slot: 'acc', model: 'ff_grimace_shake' }
 ] };
 // Retire removed limited accessories completely, including old inventory/equipment references.
 for (const retiredId of ['ffkfc1', 'ffmcd1']) {
@@ -1099,7 +1122,7 @@ H['bundle.info'] = async (ws) => {
   return { id: FASTFOOD_BUNDLE.id, price: FASTFOOD_BUNDLE.price, expiresAt: FASTFOOD_EXPIRES_AT, expired, available: !expired,
     items: FASTFOOD_BUNDLE.items.filter(x => !expired || a.owned.includes('u:' + x.id)).map(x => itemPub(x.id, DB.items[x.id])),
     owned: FASTFOOD_BUNDLE.items.filter(x => a.owned.includes('u:' + x.id)).map(x => x.id),
-    freeBundleClaimed: a.freeBundleClaimed === true };
+    freeBundleClaimed: a.freeBundleClaimed === true, serverNow: Date.now() };
 };
 H['bundle.buy'] = async (ws) => {
   const a = need(ws); rateUser(ws, 'bbuy', 0.2, 3);
@@ -1114,12 +1137,41 @@ H['bundle.buy'] = async (ws) => {
 H['bundle.free'] = async (ws, m) => {
   const a = need(ws); rateUser(ws, 'bfree', 0.2, 3);
   if (Date.now() >= FASTFOOD_EXPIRES_AT) throw new Err('Срок LIMITED-набора закончился. Бесплатный выбор больше недоступен.');
+  if (Date.now() >= FASTFOOD_EXPIRES_AT) throw new Err('Срок LIMITED-набора закончился. Бесплатный выбор больше недоступен.');
   const id = typeof m.item === 'string' ? m.item : '';
   if (!FASTFOOD_ITEM_IDS.has(id)) throw new Err('Выбери предмет из Fast Food Bundle.');
   if (a.freeBundleClaimed === true) throw new Err('Бесплатный выбор уже использован для всех бандлов.');
   const key = 'u:' + id;
   if (a.owned.includes(key)) throw new Err('Этот предмет у тебя уже есть. Выбери другой.');
   a.owned.push(key); a.freeBundleClaimed = true; dirty('a', ws.u); return pub(a);
+};
+
+H['donation.order'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'donord', 0.1, 4);
+  const coins = Math.floor(Number(m.coins));
+  const pack = DONATION_PACK_BY_COINS.get(coins);
+  if (!pack) throw new Err('Выбери один из доступных пакетов монет.');
+  a.donationOrders = Array.isArray(a.donationOrders) ? a.donationOrders : [];
+  const now = Date.now();
+  a.donationOrders = a.donationOrders.filter(o => o && (o.status === 'paid' || o.expiresAt > now)).slice(-19);
+  let code;
+  do { code = 'VXB-' + crypto.randomBytes(6).toString('hex').toUpperCase(); }
+  while (Object.values(DB.accounts).some(acc => (acc.donationOrders || []).some(o => o.code === code)));
+  const order = { code, coins: pack.coins, rub: pack.rub, createdAt: now,
+    expiresAt: now + DONATION_ORDER_TTL_MS, status: 'pending' };
+  a.donationOrders.push(order); dirty('a', ws.u);
+  return { ...order, automatic: !!DONATIONALERTS_ACCESS_TOKEN, donateUrl: DONATE_URL };
+};
+
+H['donation.status'] = async ws => {
+  const a = need(ws); rateUser(ws, 'donsta', 0.5, 8);
+  a.donationOrders = Array.isArray(a.donationOrders) ? a.donationOrders : [];
+  let changed = false; const now = Date.now();
+  for (const o of a.donationOrders) if (o.status === 'pending' && o.expiresAt > 0 && o.expiresAt <= now) { o.status = 'expired'; changed = true; }
+  if (changed) dirty('a', ws.u);
+  return { automatic: !!DONATIONALERTS_ACCESS_TOKEN, coins: a.coins,
+    orders: a.donationOrders.slice(-10).map(o => ({ code: o.code, coins: o.coins, rub: o.rub,
+      createdAt: o.createdAt, expiresAt: o.expiresAt, status: o.status })) };
 };
 
 H.shop = async (ws, m) => {
@@ -1485,6 +1537,63 @@ setInterval(() => {   // убираем «мёртвые» соединения
   }
 }, 30e3).unref();
 
+
+let donationPollBusy = false, donationAuthWarned = false;
+async function pollDonationAlerts() {
+  if (!DONATIONALERTS_ACCESS_TOKEN || donationPollBusy) return;
+  const now = Date.now();
+  const hasPending = Object.values(DB.accounts).some(a => (a.donationOrders || []).some(o => o.status === 'pending' && o.expiresAt > now));
+  if (!hasPending) return;
+  donationPollBusy = true;
+  try {
+    let lastPage = 1;
+    for (let page = 1; page <= Math.min(lastPage, 5); page++) {
+      const response = await fetch('https://www.donationalerts.com/api/v1/alerts/donations?page=' + page, {
+        method: 'GET', headers: { Authorization: 'Bearer ' + DONATIONALERTS_ACCESS_TOKEN, Accept: 'application/json' },
+        signal: AbortSignal.timeout(15000)
+      });
+      if (response.status === 401 || response.status === 403) {
+        if (!donationAuthWarned) log('DonationAlerts: токен недействителен или не имеет scope oauth-donation-index (HTTP ' + response.status + ').');
+        donationAuthWarned = true; return;
+      }
+      if (!response.ok) throw new Error('DonationAlerts API HTTP ' + response.status);
+      const payload = await response.json();
+      if (!payload || !Array.isArray(payload.data)) throw new Error('DonationAlerts API вернул некорректный список донатов.');
+      lastPage = Math.max(1, Math.min(5, Math.floor(+((payload.meta || {}).last_page) || 1)));
+      for (const donation of payload.data) {
+        if (!donation || donation.name !== 'donation' || String(donation.currency || '').toUpperCase() !== 'RUB') continue;
+        const donationId = String(donation.id || '');
+        const message = String(donation.message || '').toUpperCase();
+        const amount = Number(donation.amount);
+        if (!donationId || !message || !Number.isFinite(amount)) continue;
+        const matches = [];
+        for (const [accountKey, account] of Object.entries(DB.accounts)) {
+          for (const order of account.donationOrders || []) {
+            if (order.status === 'pending' && order.expiresAt > Date.now() && message.includes(order.code)) {
+              matches.push({ accountKey, account, order });
+            }
+          }
+        }
+        if (matches.length !== 1) continue;
+        const { accountKey, account, order } = matches[0];
+        if (Math.round(amount * 100) !== Math.round(order.rub * 100)) continue;
+        const used = Object.values(DB.accounts).some(acc => (acc.donationOrders || []).some(o => o.status === 'paid' && o.donationId === donationId));
+        if (used) continue;
+        account.coins = Math.min(1000000000, Math.max(0, Math.floor(+account.coins || 0)) + order.coins);
+        order.status = 'paid'; order.donationId = donationId; order.paidAt = Date.now();
+        order.donor = clean(String(donation.username || ''), 50);
+        dirty('a', accountKey);
+        log('DonationAlerts: зачислено ' + order.coins + ' монет аккаунту ' + account.nick + ' (заказ ' + order.code + ').');
+      }
+    }
+    donationAuthWarned = false;
+  } catch (e) {
+    log('DonationAlerts: ошибка проверки платежей:', e && e.message || e);
+  } finally {
+    donationPollBusy = false;
+  }
+}
+
 // ===================== запуск / остановка =====================
 process.on('uncaughtException', e => log('uncaughtException:', e && e.stack || e));
 process.on('unhandledRejection', e => log('unhandledRejection:', e && e.stack || e));
@@ -1505,6 +1614,8 @@ process.on('SIGTERM', () => { void shutdown() });
 async function startServer() {
   if (TURSO_ENABLED) await initTursoStore();
   normalizeAll();
+  if (DONATIONALERTS_ACCESS_TOKEN) { setInterval(() => { void pollDonationAlerts() }, 30000).unref(); void pollDonationAlerts(); }
+  else log('DonationAlerts: автозачисление выключено — добавь DONATIONALERTS_ACCESS_TOKEN со scope oauth-donation-index.');
   srv.listen(PORT, () => log('VoxelBlox: http://localhost:' + PORT + '  (аккаунтов: ' + Object.keys(DB.accounts).length + ', плейсов: ' + Object.keys(DB.places).length + ')'));
 }
 if (require.main === module) {
