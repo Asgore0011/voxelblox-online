@@ -380,20 +380,27 @@ function cleanContent(objs, scripts, strict) {
   return { objs: o, scripts: s };
 }
 const COMMUNITY_EMOJIS = new Set(['👍', '❤️', '😂', '🔥', '💡', '👎']);
+function cleanCommunityText(s, max) {
+  if (typeof s !== 'string') return '';
+  s = s.normalize('NFC').replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g, '')
+    .replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  return Array.from(s).slice(0, max).join('').trim();
+}
 function normCommunity(raw) {
   raw = raw && typeof raw === 'object' ? raw : {};
   const normReactions = arr => (Array.isArray(arr) ? arr : []).slice(0, 6).map(x => ({
     emoji: COMMUNITY_EMOJIS.has(x && x.emoji) ? x.emoji : '👍',
     users: [...new Set((Array.isArray(x && x.users) ? x.users : []).filter(u => typeof u === 'string' && DB.accounts[u]))].slice(0, 500)
   })).filter(x => x.users.length);
-  const normReplies = arr => (Array.isArray(arr) ? arr : []).slice(-50).map(x => ({
+  const normReplies = arr => (Array.isArray(arr) ? arr : []).slice(-20).map(x => ({
     id: typeof x.id === 'string' ? x.id.slice(0, 40) : crypto.randomBytes(8).toString('hex'),
-    body: clean(x.body, 1200), author: clean(x.author, 16) || 'Player',
+    body: cleanCommunityText(x.body, 600), author: clean(x.author, 16) || 'Player',
     created: Math.max(0, +x.created || Date.now()), reactions: normReactions(x.reactions)
   })).filter(x => x.body);
-  const threads = (Array.isArray(raw.threads) ? raw.threads : []).slice(-80).map(x => ({
+  const threads = (Array.isArray(raw.threads) ? raw.threads : []).slice(-40).map(x => ({
     id: typeof x.id === 'string' ? x.id.slice(0, 40) : crypto.randomBytes(8).toString('hex'),
-    title: clean(x.title, 80), body: clean(x.body, 2200),
+    title: clean(x.title, 80), body: cleanCommunityText(x.body, 1200),
     author: clean(x.author, 16) || 'Player',
     created: Math.max(0, +x.created || Date.now()),
     kind: x.kind === 'idea' ? 'idea' : 'discussion',
@@ -401,9 +408,9 @@ function normCommunity(raw) {
   })).filter(x => x.title && x.body);
   const announcements = (Array.isArray(raw.announcements) ? raw.announcements : []).slice(-12).map(x => {
     const a = { id: typeof x.id === 'string' ? x.id.slice(0, 40) : crypto.randomBytes(8).toString('hex'),
-      title: clean(x.title, 100), body: clean(x.body, 2600), author: clean(x.author, 16) || 'Developer',
+      title: clean(x.title, 100), body: cleanCommunityText(x.body, 1800), author: clean(x.author, 16) || 'Developer',
       created: Math.max(0, +x.created || Date.now()) };
-    if (typeof x.image === 'string' && x.image.length <= 300000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(x.image)) a.image = x.image;
+    if (typeof x.image === 'string' && x.image.length <= 180000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(x.image)) a.image = x.image;
     return a;
   }).filter(x => x.title && x.body);
   return { enabled: raw.enabled === true, threads, announcements };
@@ -430,7 +437,7 @@ function communityPlace(ws, m, allowOwnerWhenOff) {
 }
 function communityImage(value) {
   if (value == null || value === '') return null;
-  if (typeof value !== 'string' || value.length > 300000) throw new Err('Фотография слишком большая (максимум около 220 КБ).');
+  if (typeof value !== 'string' || value.length > 180000) throw new Err('Фотография слишком большая (максимум около 130 КБ).');
   const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
   if (!m) throw new Err('Прикрепи изображение PNG, JPG или WebP.');
   const b = Buffer.from(m[2], 'base64'), type = m[1];
@@ -1425,9 +1432,9 @@ H['community.toggle'] = async (ws, m) => {
 H['community.thread.create'] = async (ws, m) => {
   const a = need(ws); rateUser(ws, 'comtopic', 0.08, 4);
   const { id, p, c } = communityPlace(ws, m, false);
-  const title = clean(m.title, 80), body = clean(m.body, 2200);
+  const title = clean(m.title, 80), body = cleanCommunityText(m.body, 1200);
   if (!title || !body) throw new Err('Заполни заголовок и текст темы.');
-  if (c.threads.length >= 80) throw new Err('В этом сообществе достигнут лимит тем.');
+  if (c.threads.length >= 40) throw new Err('В этом сообществе достигнут лимит тем (40).');
   const thread = { id: 'th' + crypto.randomBytes(8).toString('hex'), title, body,
     author: a.nick, created: Date.now(), kind: m.kind === 'idea' ? 'idea' : 'discussion', reactions: [], replies: [] };
   c.threads.push(thread); dirty('p', id);
@@ -1438,9 +1445,9 @@ H['community.reply.create'] = async (ws, m) => {
   const { id, c } = communityPlace(ws, m, false);
   const th = c.threads.find(x => x.id === m.thread);
   if (!th) throw new Err('Тема не найдена.');
-  const body = clean(m.body, 1200);
+  const body = cleanCommunityText(m.body, 600);
   if (!body) throw new Err('Напиши текст ответа.');
-  if (th.replies.length >= 50) throw new Err('В теме достигнут лимит ответов.');
+  if (th.replies.length >= 20) throw new Err('В теме достигнут лимит ответов (20).');
   th.replies.push({ id: 'rp' + crypto.randomBytes(8).toString('hex'), body, author: a.nick, created: Date.now(), reactions: [] });
   dirty('p', id);
   return publicCommunity(c, ws);
@@ -1469,7 +1476,7 @@ H['community.announcement.create'] = async (ws, m) => {
   if (p.owner.toLowerCase() !== ws.u) throw new Err('Объявления может публиковать только разработчик плейса.');
   p.community = normCommunity(p.community);
   if (!p.community.enabled) throw new Err('Сначала включи сообщество плейса.');
-  const title = clean(m.title, 100), body = clean(m.body, 2600);
+  const title = clean(m.title, 100), body = cleanCommunityText(m.body, 1800);
   if (!title || !body) throw new Err('Заполни заголовок и текст объявления.');
   if (p.community.announcements.length >= 12) throw new Err('Достигнут лимит объявлений (12).');
   const image = communityImage(m.image);
