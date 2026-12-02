@@ -1148,6 +1148,7 @@ H['bundle.free'] = async (ws, m) => {
 
 H['donation.order'] = async (ws, m) => {
   const a = need(ws); rateUser(ws, 'donord', 0.1, 4);
+  await assertDonationAlertsReady();
   const coins = Math.floor(Number(m.coins));
   const pack = DONATION_PACK_BY_COINS.get(coins);
   if (!pack) throw new Err('Выбери один из доступных пакетов монет.');
@@ -1160,7 +1161,7 @@ H['donation.order'] = async (ws, m) => {
   const order = { code, coins: pack.coins, rub: pack.rub, createdAt: now,
     expiresAt: now + DONATION_ORDER_TTL_MS, status: 'pending' };
   a.donationOrders.push(order); dirty('a', ws.u);
-  return { ...order, automatic: !!DONATIONALERTS_ACCESS_TOKEN, donateUrl: DONATE_URL };
+  return { ...order, automatic: !!DONATIONALERTS_ACCESS_TOKEN && !donationAuthWarned, donateUrl: DONATE_URL };
 };
 
 H['donation.status'] = async ws => {
@@ -1169,7 +1170,7 @@ H['donation.status'] = async ws => {
   let changed = false; const now = Date.now();
   for (const o of a.donationOrders) if (o.status === 'pending' && o.expiresAt > 0 && o.expiresAt <= now) { o.status = 'expired'; changed = true; }
   if (changed) dirty('a', ws.u);
-  return { automatic: !!DONATIONALERTS_ACCESS_TOKEN, coins: a.coins,
+  return { automatic: !!DONATIONALERTS_ACCESS_TOKEN && !donationAuthWarned, coins: a.coins,
     orders: a.donationOrders.slice(-10).map(o => ({ code: o.code, coins: o.coins, rub: o.rub,
       createdAt: o.createdAt, expiresAt: o.expiresAt, status: o.status })) };
 };
@@ -1539,6 +1540,24 @@ setInterval(() => {   // убираем «мёртвые» соединения
 
 
 let donationPollBusy = false, donationAuthWarned = false;
+async function assertDonationAlertsReady() {
+  if (!DONATIONALERTS_ACCESS_TOKEN) throw new Err('Автозачисление не настроено: администратор должен добавить DONATIONALERTS_ACCESS_TOKEN со scope oauth-donation-index.');
+  try {
+    const response = await fetch('https://www.donationalerts.com/api/v1/alerts/donations?page=1', {
+      method: 'GET', headers: { Authorization: 'Bearer ' + DONATIONALERTS_ACCESS_TOKEN, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (response.status === 401 || response.status === 403) {
+      donationAuthWarned = true;
+      throw new Err('Токен DonationAlerts недействителен или не имеет права oauth-donation-index. Оплата пока отключена.');
+    }
+    if (!response.ok) throw new Err('DonationAlerts временно недоступен (HTTP ' + response.status + '). Попробуй позже.');
+    donationAuthWarned = false;
+  } catch (e) {
+    if (e instanceof Err) throw e;
+    throw new Err('Не удалось проверить подключение DonationAlerts: ' + String(e && e.message || e).slice(0, 120));
+  }
+}
 async function pollDonationAlerts() {
   if (!DONATIONALERTS_ACCESS_TOKEN || donationPollBusy) return;
   const now = Date.now();
