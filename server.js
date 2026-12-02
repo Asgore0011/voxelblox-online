@@ -751,7 +751,7 @@ const send = (w, o) => { if (w.readyState === 1) { if (w.bufferedAmount > 4e6) {
 
 // --- список плейсов для главной (лёгкие метаданные, без содержимого) ---
 let metaCache = null, snapTimer = null;
-const metaOf = p => ({ name: p.name, owner: p.owner, plays: p.plays, updated: p.updated, ic: p.icon ? p.iconV || 1 : 0, col: p.col && p.col.length ? p.col : undefined });
+const metaOf = p => ({ name: p.name, owner: p.owner, plays: p.plays, updated: p.updated, ic: p.icon ? p.iconV || 1 : 0, communityEnabled: !!(p.community && p.community.enabled), col: p.col && p.col.length ? p.col : undefined });
 function metaList() {
   if (!metaCache) {
     const all = Object.keys(DB.places).map(id => [id, DB.places[id]]);
