@@ -379,11 +379,74 @@ function cleanContent(objs, scripts, strict) {
   if (o.length + s.length > MAX_CONTENT) { if (strict) throw new Err('Плейс слишком большой — убери тяжёлые модели.'); return { objs: '[]', scripts: s.length < MAX_CONTENT ? s : '[]' } }
   return { objs: o, scripts: s };
 }
+const COMMUNITY_EMOJIS = new Set(['👍', '❤️', '😂', '🔥', '💡', '👎']);
+function normCommunity(raw) {
+  raw = raw && typeof raw === 'object' ? raw : {};
+  const normReactions = arr => (Array.isArray(arr) ? arr : []).slice(0, 6).map(x => ({
+    emoji: COMMUNITY_EMOJIS.has(x && x.emoji) ? x.emoji : '👍',
+    users: [...new Set((Array.isArray(x && x.users) ? x.users : []).filter(u => typeof u === 'string' && DB.accounts[u]))].slice(0, 500)
+  })).filter(x => x.users.length);
+  const normReplies = arr => (Array.isArray(arr) ? arr : []).slice(-50).map(x => ({
+    id: typeof x.id === 'string' ? x.id.slice(0, 40) : crypto.randomBytes(8).toString('hex'),
+    body: clean(x.body, 1200), author: clean(x.author, 16) || 'Player',
+    created: Math.max(0, +x.created || Date.now()), reactions: normReactions(x.reactions)
+  })).filter(x => x.body);
+  const threads = (Array.isArray(raw.threads) ? raw.threads : []).slice(-80).map(x => ({
+    id: typeof x.id === 'string' ? x.id.slice(0, 40) : crypto.randomBytes(8).toString('hex'),
+    title: clean(x.title, 80), body: clean(x.body, 2200),
+    author: clean(x.author, 16) || 'Player',
+    created: Math.max(0, +x.created || Date.now()),
+    kind: x.kind === 'idea' ? 'idea' : 'discussion',
+    reactions: normReactions(x.reactions), replies: normReplies(x.replies)
+  })).filter(x => x.title && x.body);
+  const announcements = (Array.isArray(raw.announcements) ? raw.announcements : []).slice(-12).map(x => {
+    const a = { id: typeof x.id === 'string' ? x.id.slice(0, 40) : crypto.randomBytes(8).toString('hex'),
+      title: clean(x.title, 100), body: clean(x.body, 2600), author: clean(x.author, 16) || 'Developer',
+      created: Math.max(0, +x.created || Date.now()) };
+    if (typeof x.image === 'string' && x.image.length <= 300000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(x.image)) a.image = x.image;
+    return a;
+  }).filter(x => x.title && x.body);
+  return { enabled: raw.enabled === true, threads, announcements };
+}
+function publicCommunity(c, ws) {
+  const reactions = arr => (arr || []).map(x => ({ emoji: x.emoji, count: x.users.length, mine: x.users.includes(ws.u) }));
+  return {
+    enabled: c.enabled === true,
+    threads: c.threads.slice().sort((a, b) => b.created - a.created).map(x => ({
+      id: x.id, title: x.title, body: x.body, author: x.author, created: x.created, kind: x.kind,
+      reactions: reactions(x.reactions),
+      replies: x.replies.map(y => ({ id: y.id, body: y.body, author: y.author, created: y.created, reactions: reactions(y.reactions) }))
+    })),
+    announcements: c.announcements.slice().sort((a, b) => b.created - a.created)
+  };
+}
+function communityPlace(ws, m, allowOwnerWhenOff) {
+  const id = strId(m.place), p = id && Object.hasOwn(DB.places, id) ? DB.places[id] : null;
+  if (!p) throw new Err('Плейс не найден.');
+  const own = p.owner.toLowerCase() === ws.u;
+  p.community = normCommunity(p.community);
+  if (!p.community.enabled && !(allowOwnerWhenOff && own)) throw new Err('Сообщество этого плейса выключено.');
+  return { id, p, own, c: p.community };
+}
+function communityImage(value) {
+  if (value == null || value === '') return null;
+  if (typeof value !== 'string' || value.length > 300000) throw new Err('Фотография слишком большая (максимум около 220 КБ).');
+  const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!m) throw new Err('Прикрепи изображение PNG, JPG или WebP.');
+  const b = Buffer.from(m[2], 'base64'), type = m[1];
+  const valid = type === 'png' ? b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47
+    : type === 'jpeg' ? b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff
+    : b.length > 12 && b.subarray(0, 4).toString() === 'RIFF' && b.subarray(8, 12).toString() === 'WEBP';
+  if (!valid) throw new Err('Файл не похож на фотографию.');
+  return value;
+}
+
 function normPlace(id, p) {
   if (!p || typeof p !== 'object' || typeof p.owner !== 'string') return null;
   const r = { name: clean(p.name, 30) || 'Плейс', owner: p.owner, plays: Math.max(0, Math.floor(+p.plays || 0)), created: +p.created || +p.updated || Date.now(), updated: +p.updated || Date.now() };
   const c = cleanContent(p.objs, p.scripts, false); r.objs = c.objs; r.scripts = c.scripts;
   if (typeof p.desc === 'string') r.desc = clean(p.desc, 400);
+  r.community = normCommunity(p.community);
   const ks = v => Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string' && x.length <= 16))].slice(0, 10) : [];
   r.col = ks(p.col); r.inv = ks(p.inv); r.rev = Math.max(0, Math.floor(+p.rev || 0));   // соавторы, приглашения, версия сохранения
   if (typeof p.icon === 'string' && p.icon.length <= 120000 && ICON_RE.test(p.icon)) { r.icon = p.icon; r.iconV = +p.iconV || 1 }
@@ -1341,8 +1404,90 @@ H['place.details'] = async (ws, m) => {
   const servers = []; let online = 0;
   for (const k of PLACE_ROOMS.get(id) || []) { const mt = RMETA.get(k), n = rooms.get(k).size; online += n; if (!mt.priv) servers.push({ i: mt.inst, n, max: MAX_ROOM }) }
   servers.sort((a, b) => b.n - a.n);
-  return { id, name: p.name, owner: p.owner, col: (p.col || []).map(nickOf), pend: p.owner.toLowerCase() === ws.u ? (p.inv || []).map(nickOf) : [], desc: p.desc || '', plays: p.plays, created: p.created, updated: p.updated, ic: p.icon ? p.iconV || 1 : 0, online, servers: servers.slice(0, 20), max: MAX_ROOM };
+  return { id, name: p.name, owner: p.owner, col: (p.col || []).map(nickOf), pend: p.owner.toLowerCase() === ws.u ? (p.inv || []).map(nickOf) : [], desc: p.desc || '', plays: p.plays, created: p.created, updated: p.updated, ic: p.icon ? p.iconV || 1 : 0, communityEnabled: !!(p.community && p.community.enabled), online, servers: servers.slice(0, 20), max: MAX_ROOM };
 };
+
+H['community.get'] = async (ws, m) => {
+  need(ws); rateUser(ws, 'comget', 1, 8);
+  const { c } = communityPlace(ws, m, true);
+  return publicCommunity(c, ws);
+};
+H['community.toggle'] = async (ws, m) => {
+  need(ws); rateUser(ws, 'comtgl', 0.2, 3);
+  const id = strId(m.place), p = id && Object.hasOwn(DB.places, id) ? DB.places[id] : null;
+  if (!p) throw new Err('Плейс не найден.');
+  if (p.owner.toLowerCase() !== ws.u) throw new Err('Включать и выключать сообщество может только разработчик плейса.');
+  if (typeof m.enabled !== 'boolean') throw new Err('Не указано состояние сообщества.');
+  p.community = normCommunity(p.community); p.community.enabled = m.enabled;
+  dirty('p', id); placesChanged();
+  return { enabled: p.community.enabled };
+};
+H['community.thread.create'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'comtopic', 0.08, 4);
+  const { id, p, c } = communityPlace(ws, m, false);
+  const title = clean(m.title, 80), body = clean(m.body, 2200);
+  if (!title || !body) throw new Err('Заполни заголовок и текст темы.');
+  if (c.threads.length >= 80) throw new Err('В этом сообществе достигнут лимит тем.');
+  const thread = { id: 'th' + crypto.randomBytes(8).toString('hex'), title, body,
+    author: a.nick, created: Date.now(), kind: m.kind === 'idea' ? 'idea' : 'discussion', reactions: [], replies: [] };
+  c.threads.push(thread); dirty('p', id);
+  return { thread: thread.id, community: publicCommunity(c, ws) };
+};
+H['community.reply.create'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'comreply', 0.12, 5);
+  const { id, c } = communityPlace(ws, m, false);
+  const th = c.threads.find(x => x.id === m.thread);
+  if (!th) throw new Err('Тема не найдена.');
+  const body = clean(m.body, 1200);
+  if (!body) throw new Err('Напиши текст ответа.');
+  if (th.replies.length >= 50) throw new Err('В теме достигнут лимит ответов.');
+  th.replies.push({ id: 'rp' + crypto.randomBytes(8).toString('hex'), body, author: a.nick, created: Date.now(), reactions: [] });
+  dirty('p', id);
+  return publicCommunity(c, ws);
+};
+H['community.react'] = async (ws, m) => {
+  need(ws); rateUser(ws, 'comreact', 0.35, 8);
+  const { id, c } = communityPlace(ws, m, false);
+  const emoji = typeof m.emoji === 'string' && COMMUNITY_EMOJIS.has(m.emoji) ? m.emoji : null;
+  if (!emoji) throw new Err('Неизвестная реакция.');
+  const th = c.threads.find(x => x.id === m.thread);
+  if (!th) throw new Err('Тема не найдена.');
+  const target = m.target === 'reply' ? th.replies.find(x => x.id === m.reply) : th;
+  if (!target) throw new Err('Сообщение не найдено.');
+  target.reactions = Array.isArray(target.reactions) ? target.reactions : [];
+  let r = target.reactions.find(x => x.emoji === emoji);
+  if (!r) { if (target.reactions.length >= 6) throw new Err('Для этого сообщения уже есть все доступные реакции.'); r = { emoji, users: [] }; target.reactions.push(r) }
+  if (r.users.includes(ws.u)) r.users = r.users.filter(x => x !== ws.u); else r.users.push(ws.u);
+  if (!r.users.length) target.reactions = target.reactions.filter(x => x !== r);
+  dirty('p', id);
+  return publicCommunity(c, ws);
+};
+H['community.announcement.create'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'comnews', 0.04, 3);
+  const id = strId(m.place), p = id && Object.hasOwn(DB.places, id) ? DB.places[id] : null;
+  if (!p) throw new Err('Плейс не найден.');
+  if (p.owner.toLowerCase() !== ws.u) throw new Err('Объявления может публиковать только разработчик плейса.');
+  p.community = normCommunity(p.community);
+  if (!p.community.enabled) throw new Err('Сначала включи сообщество плейса.');
+  const title = clean(m.title, 100), body = clean(m.body, 2600);
+  if (!title || !body) throw new Err('Заполни заголовок и текст объявления.');
+  if (p.community.announcements.length >= 12) throw new Err('Достигнут лимит объявлений (12).');
+  const image = communityImage(m.image);
+  p.community.announcements.push({ id: 'an' + crypto.randomBytes(8).toString('hex'), title, body, author: a.nick, created: Date.now(), ...(image ? { image } : {}) });
+  dirty('p', id);
+  return publicCommunity(p.community, ws);
+};
+H['community.announcement.delete'] = async (ws, m) => {
+  need(ws); rateUser(ws, 'comdel', 0.2, 4);
+  const id = strId(m.place), p = id && Object.hasOwn(DB.places, id) ? DB.places[id] : null;
+  if (!p) throw new Err('Плейс не найден.');
+  if (p.owner.toLowerCase() !== ws.u) throw new Err('Удалять объявления может только разработчик плейса.');
+  p.community = normCommunity(p.community);
+  p.community.announcements = p.community.announcements.filter(x => x.id !== m.announcement);
+  dirty('p', id);
+  return publicCommunity(p.community, ws);
+};
+
 H['place.info'] = async (ws, m) => {
   need(ws); rateUser(ws, 'pinfo', 0.5, 3);
   const id = strId(m.place), p = id && Object.hasOwn(DB.places, id) ? DB.places[id] : null;
