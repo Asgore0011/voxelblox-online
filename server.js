@@ -974,7 +974,7 @@ function normItem(id, it) {
   return r;
 }
 const itemVisible = it => it && (it.bundleId || it.rep.length < 3);
-const itemPub = (id, it) => { const o = { id, name: it.name, slot: it.slot, owner: it.owner, price: it.price, sales: it.sales }; if (it.parts) o.parts = it.parts; if (it.tex) o.tx = 1; if (it.model) o.model = it.model; if (it.limited) o.limited = true; if (it.bundleId) o.bundleId = it.bundleId; if (it.bundleId === 'fastfood') o.expiresAt = FASTFOOD_EXPIRES_AT; return o };
+const itemPub = (id, it) => { if (!it || typeof it !== 'object') { const official = FASTFOOD_BUNDLE.items.find(x => x.id === id); if (!official) throw new Err('Вещь временно недоступна.'); it = { name: official.name, slot: official.slot, owner: 'VoxelBlox', price: 0, sales: 0, parts: [[0, .5, 0, .1, .1, .1, '#ffffff']], model: official.model, limited: true, bundleId: FASTFOOD_BUNDLE.id }; } const o = { id, name: it.name, slot: it.slot, owner: it.owner, price: it.price, sales: it.sales }; if (it.parts) o.parts = it.parts; if (it.tex) o.tx = 1; if (it.model) o.model = it.model; if (it.limited) o.limited = true; if (it.bundleId) o.bundleId = it.bundleId; if (it.bundleId === 'fastfood') o.expiresAt = FASTFOOD_EXPIRES_AT; return o };
 (function normalizeItems() { const m = nul(); for (const id of Object.keys(DB.items)) { const it = normItem(id, DB.items[id]); if (it) { m[id] = it; if (DB.accounts[it.owner.toLowerCase()]) OWN_FREE[id] = 1 } } DB.items = m })();
 
 // Fast Food Bundle — authoritative catalogue and ownership checks stay on this server.
@@ -1009,6 +1009,7 @@ for (const item of FASTFOOD_BUNDLE.items) {
     if (!previous || !previous.model || !previous.limited || previous.bundleId !== FASTFOOD_BUNDLE.id) dirty('i', item.id);
   }
 }
+function ensureFastFoodItem(item) { let it = DB.items[item.id]; if (it && it.bundleId === FASTFOOD_BUNDLE.id && it.model === item.model) return it; const raw = { name: item.name, slot: item.slot, owner: 'VoxelBlox', price: 0, created: Date.now(), sales: 0, rep: [], parts: [[0, .5, 0, .1, .1, .1, '#ffffff']], model: item.model, limited: true, bundleId: FASTFOOD_BUNDLE.id }; const restored = normItem(item.id, raw); if (!restored) throw new Err('Предмет набора временно недоступен. Монеты не списаны.'); DB.items[item.id] = restored; dirty('i', item.id); return restored; }
 const FASTFOOD_ITEM_IDS = new Set(FASTFOOD_BUNDLE.items.map(x => x.id));
 const itemUsable = (a, k, key) => { const id = key.slice(2), it = Object.hasOwn(DB.items, id) ? DB.items[id] : null; return it && itemVisible(it) && (k === it.slot) && (it.bundleId ? a.owned.includes(key) : (it.owner.toLowerCase() === a.nick.toLowerCase() || it.price === 0 || a.owned.includes(key))) ? it : null };
 
@@ -1033,7 +1034,7 @@ H['item.list'] = async (ws, m) => {
   const more = ids.length > 48; return { items: ids.slice(0, 48).map(id => itemPub(id, DB.items[id])), more };
 };
 H['item.get'] = async (ws, m) => {
-  need(ws); rateUser(ws, 'iget', 5, 15);
+  const a = need(ws); rateUser(ws, 'iget', 5, 15);
   const out = []; for (const id of (Array.isArray(m.ids) ? m.ids.slice(0, 24) : [])) { if (typeof id === 'string' && Object.hasOwn(DB.items, id)) { const it = DB.items[id]; if ((itemVisible(it) || it.owner.toLowerCase() === ws.u) && (it.bundleId !== FASTFOOD_BUNDLE.id || Date.now() < FASTFOOD_EXPIRES_AT || a.owned.includes('u:' + id))) out.push(itemPub(id, it)) } }
   return { items: out };
 };
@@ -1140,7 +1141,7 @@ H['bundle.info'] = async (ws) => {
   const a = need(ws); rateUser(ws, 'binfo', 2, 8);
   const expired = Date.now() >= FASTFOOD_EXPIRES_AT;
   return { id: FASTFOOD_BUNDLE.id, price: FASTFOOD_BUNDLE.price, expiresAt: FASTFOOD_EXPIRES_AT, expired, available: !expired,
-    items: FASTFOOD_BUNDLE.items.filter(x => !expired || a.owned.includes('u:' + x.id)).map(x => itemPub(x.id, DB.items[x.id])),
+    items: FASTFOOD_BUNDLE.items.filter(x => !expired || a.owned.includes('u:' + x.id)).map(x => itemPub(x.id, ensureFastFoodItem(x))),
     owned: FASTFOOD_BUNDLE.items.filter(x => a.owned.includes('u:' + x.id)).map(x => x.id),
     freeBundleClaimed: a.freeBundleClaimed === true, serverNow: Date.now() };
 };
@@ -1148,10 +1149,15 @@ H['bundle.buy'] = async (ws) => {
   const a = need(ws); rateUser(ws, 'bbuy', 0.2, 3);
   if (Date.now() >= FASTFOOD_EXPIRES_AT) throw new Err('Срок LIMITED-набора закончился. Новые покупки больше недоступны.');
   const keys = FASTFOOD_BUNDLE.items.map(x => 'u:' + x.id);
-  if (keys.every(k => a.owned.includes(k))) return pub(a);
-  if (a.coins < FASTFOOD_BUNDLE.price) throw new Err('Не хватает монет. Fast Food Bundle стоит 200 монет.');
-  a.coins -= FASTFOOD_BUNDLE.price;
-  for (const k of keys) if (!a.owned.includes(k)) a.owned.push(k);
+  const missing = keys.filter(k => !a.owned.includes(k));
+  if (!missing.length) return pub(a);
+  // Rebuild/validate every official item before charging the player.
+  for (const item of FASTFOOD_BUNDLE.items) ensureFastFoodItem(item);
+  const balance = Math.max(0, Math.floor(Number(a.coins) || 0));
+  if (balance < FASTFOOD_BUNDLE.price) throw new Err('Не хватает монет. Fast Food Bundle стоит 200 монет.');
+  const nextOwned = [...new Set([...(Array.isArray(a.owned) ? a.owned : []), ...missing])];
+  a.coins = balance - FASTFOOD_BUNDLE.price;
+  a.owned = nextOwned;
   dirty('a', ws.u); return pub(a);
 };
 H['bundle.free'] = async (ws, m) => {
