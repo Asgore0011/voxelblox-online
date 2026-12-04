@@ -1508,7 +1508,7 @@ H['studio.ai'] = async (ws, m) => {
   const useQwen = requestedProvider === 'qwen' && !!qwenKey;
   const useOpenAI = requestedProvider === 'openai' && !!openaiKey;
   const useKilo = !useQwen && !useOpenAI;
-  const apiKey = useQwen ? qwenKey : useOpenAI ? openaiKey : '';
+  const apiKey = useQwen ? qwenKey : useOpenAI ? openaiKey : (process.env.KILO_API_KEY || '');
   const message = typeof m.message === 'string' ? m.message.trim().slice(0, 4000) : '';
   if (!message) throw new Err('Напиши сообщение для ИИ.');
   const rawHistory = Array.isArray(m.history) ? m.history.slice(-8) : [];
@@ -1560,7 +1560,7 @@ H['studio.ai'] = async (ws, m) => {
   const model = String(useQwen
     ? (process.env.QWEN_MODEL || 'qwen-plus')
     : useKilo
-      ? (process.env.KILO_FREE_MODEL || 'z-ai/glm-5:free')
+      ? (process.env.KILO_FREE_MODEL || 'kilo-auto/free')
       : (process.env.OPENAI_MODEL || 'gpt-6.2-astra')).trim().slice(0, 80);
   const baseUrl = useQwen
     ? String(process.env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1').trim().replace(/\/+$/, '')
@@ -1612,7 +1612,7 @@ H['studio.ai'] = async (ws, m) => {
     }
   }
   if (!output.trim()) throw new Err('ИИ вернул пустой ответ. Попробуй переформулировать запрос.');
-  return { configured: true, provider: useQwen ? 'qwen' : 'openai', model, text: output.slice(0, 18000) };
+  return { configured: true, provider: useQwen ? 'qwen' : useKilo ? 'kilo' : 'openai', model, text: output.slice(0, 18000) };
 };
 
 H['place.get'] = async (ws, m) => {
