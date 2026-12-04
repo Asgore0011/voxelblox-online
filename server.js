@@ -1550,7 +1550,7 @@ H['studio.ai'] = async (ws, m) => {
     'Используй только эти функции и стандартный Lua. Не применяй game:GetService, Instance.new, workspace, script.Parent, RemoteEvent Roblox или Roblox services: они пока не реализованы.',
     'Если пользователь просит скрипт, объясни кратко, затем обязательно выдай готовый код в одном блоке ' + String.fromCharCode(96,96,96) + 'lua ... ' + String.fromCharCode(96,96,96) + '; код должен быть безопасным и понятным.',
     'Если пользователь просит GUI, выдай также JSON в блоке ' + String.fromCharCode(96,96,96) + 'json ... ' + String.fromCharCode(96,96,96) + ' по схеме: {"screenGui":"MainUI","elements":[{"type":"Frame|TextButton|TextLabel|TextBox|ImageLabel|ImageButton|ScrollingFrame|UICorner|UIStroke","name":"Panel","parent":"MainUI","x":10,"y":10,"width":80,"height":70,"text":"...","background":"#202b42","color":"#ffffff","textSize":18,"radius":8}]}. Координаты и размеры задаются в процентах 0–100. Для дочерних элементов parent должен быть именем существующего элемента или screenGui.',
-    'Не утверждай, что код уже применён или запущен. Пользователь сам нажимает кнопку добавления в Explorer.',
+    'Когда выдаёшь Lua-код или GUI JSON в отдельном блоке, VoxelBlox Studio автоматически добавляет его в открытый плейс: Lua — в ServerScriptService, GUI — в StarterGui, объекты — в Workspace. Не говори пользователю нажимать отдельную кнопку добавления. Скрипты только добавляются в проект и никогда не запускаются автоматически; напомни сохранить плейс.',
     'При запросе обычного объяснения не добавляй ненужный код. Уточняй, если требований недостаточно.'
   ].join('\n');
   const input = history.concat([{
