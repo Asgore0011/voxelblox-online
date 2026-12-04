@@ -1563,9 +1563,9 @@ H['studio.ai'] = async (ws, m) => {
       ? (process.env.KILO_FREE_MODEL || 'z-ai/glm-5:free')
       : (process.env.OPENAI_MODEL || 'gpt-6.2-astra')).trim().slice(0, 80);
   const baseUrl = useQwen
-    ? String(process.env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1').trim().replace(/\\/+$/, '')
+    ? String(process.env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1').trim().replace(/\/+$/, '')
     : useKilo
-      ? String(process.env.KILO_BASE_URL || 'https://ai-gateway.kilo.ai/api/v1').trim().replace(/\\/+$/, '')
+      ? String(process.env.KILO_BASE_URL || 'https://ai-gateway.kilo.ai/api/v1').trim().replace(/\/+$/, '')
       : 'https://api.openai.com/v1';
   const providerName = useQwen ? 'Qwen' : useKilo ? 'Kilo (бесплатная модель)' : 'OpenAI';
   let response;
