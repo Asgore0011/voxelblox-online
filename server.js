@@ -304,7 +304,7 @@ function normAccount(key, a) {
   if (a.lastLogin) r.lastLogin = +a.lastLogin || 0;
   if (typeof a.email === 'string' && a.email.length <= 120 && EMAIL_RE.test(a.email)) r.email = a.email.toLowerCase();   // только подтверждённая кодом
   const ids = v => Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string' && x.length <= 16))].slice(0, 300) : [];
-  r.fr = ids(a.fr); r.inc = ids(a.inc); r.out = ids(a.out);   // друзья, входящие и исходящие запросы (ключи аккаунтов)
+  r.fr = ids(a.fr); r.inc = ids(a.inc); r.out = ids(a.out); r.following = ids(a.following);   // друзья, запросы и подписки
   return r;
 }
 
@@ -694,6 +694,25 @@ const srv = http.createServer((q, r) => {
     }
     if (u === '/healthz') { r.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', ...SEC_HEADERS }); return r.end('ok') }
     if (u === '/version.json') { r.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', ...SEC_HEADERS }); return r.end(JSON.stringify(versionInfo())) }
+    if (u.startsWith('/clip/')) {
+      const id = u.slice(6), clip = getClipRecord(id);
+      if (!clip || !clip.b64 || !['video/mp4', 'video/webm'].includes(clip.mime)) { r.writeHead(404, SEC_HEADERS); return r.end() }
+      const bytes = Buffer.from(clip.b64, 'base64'), headers = { 'Content-Type': clip.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'public, max-age=3600', ...SEC_HEADERS };
+      const range = typeof q.headers.range === 'string' ? /^bytes=(\d*)-(\d*)$/.exec(q.headers.range.trim()) : null;
+      if (q.headers.range && !range) { r.writeHead(416, { 'Content-Range': 'bytes */' + bytes.length, ...headers }); return r.end() }
+      if (range) {
+        const start = range[1] ? Number(range[1]) : Math.max(0, bytes.length - Number(range[2] || 0));
+        const end = range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || start >= bytes.length) {
+          r.writeHead(416, { 'Content-Range': 'bytes */' + bytes.length, ...headers }); return r.end();
+        }
+        const part = bytes.subarray(start, end + 1);
+        r.writeHead(206, { ...headers, 'Content-Length': part.length, 'Content-Range': 'bytes ' + start + '-' + end + '/' + bytes.length });
+        return r.end(q.method === 'HEAD' ? undefined : part);
+      }
+      r.writeHead(200, { ...headers, 'Content-Length': bytes.length });
+      return r.end(q.method === 'HEAD' ? undefined : bytes);
+    }
     if (u.startsWith('/icon/')) {
       const id = u.slice(6), pl = Object.hasOwn(DB.places, id) ? DB.places[id] : null, mm = pl && pl.icon ? ICON_RE.exec(pl.icon) : null;
       if (!mm) { r.writeHead(404, SEC_HEADERS); return r.end() }
@@ -1120,7 +1139,7 @@ const assetPub = (id, a, ws) => ({ id, type: a.type, name: a.name, desc: a.desc 
 H['asset.publish'] = async (ws, m) => {
   const a = need(ws); rateUser(ws, 'apub', 0.05, 6);
   const type = m.type; if (!ASSET_TYPES.has(type)) throw new Err('Неизвестный тип ассета.');
-  if (Object.values(DB.assets).filter(x => x.owner.toLowerCase() === ws.u).length >= MAX_ASSETS_PER_USER) throw new Err('Слишком много ваших ассетов (максимум ' + MAX_ASSETS_PER_USER + ').');
+  if (Object.values(DB.assets).filter(x => x.type !== 'clip' && x.owner.toLowerCase() === ws.u).length >= MAX_ASSETS_PER_USER) throw new Err('Слишком много ваших ассетов (максимум ' + MAX_ASSETS_PER_USER + ').');
   const name = clean(m.name, 40); if (!name) throw new Err('Нужно название.');
   let data;
   if (type === 'script') {
@@ -1141,14 +1160,14 @@ H['asset.publish'] = async (ws, m) => {
 H['asset.list'] = async (ws, m) => {
   need(ws); rateUser(ws, 'alist', 2, 8);
   const type = ASSET_TYPES.has(m.type) ? m.type : '', q = typeof m.q === 'string' ? m.q.trim().toLowerCase().slice(0, 40) : '', mine = m.scope === 'mine';
-  const ids = Object.keys(DB.assets).filter(id => { const a = DB.assets[id]; if (type && a.type !== type) return false; if (mine && a.owner.toLowerCase() !== ws.u) return false; return !q || (a.name + ' ' + (a.desc || '') + ' ' + a.owner).toLowerCase().includes(q) });
+  const ids = Object.keys(DB.assets).filter(id => { const a = DB.assets[id]; if (a.type === 'clip') return false; if (type && a.type !== type) return false; if (mine && a.owner.toLowerCase() !== ws.u) return false; return !q || (a.name + ' ' + (a.desc || '') + ' ' + a.owner).toLowerCase().includes(q) });
   ids.sort((x, y) => m.sort === 'pop' ? (DB.assets[y].uses - DB.assets[x].uses) || (DB.assets[y].created - DB.assets[x].created) : DB.assets[y].created - DB.assets[x].created);
   return { items: ids.slice(0, 48).map(id => assetPub(id, DB.assets[id], ws)), more: ids.length > 48 };
 };
 H['asset.get'] = async (ws, m) => {
   need(ws); rateUser(ws, 'aget', 1, 10);
   const id = typeof m.id === 'string' ? m.id : ''; if (!Object.hasOwn(DB.assets, id)) throw new Err('Ассет не найден.');
-  const a = DB.assets[id]; if (a.owner.toLowerCase() !== ws.u) { a.uses = (a.uses || 0) + 1; dirty('t', id) }
+  const a = DB.assets[id]; if (a.type === 'clip') throw new Err('Это видео, а не ассет Toolbox.'); if (a.owner.toLowerCase() !== ws.u) { a.uses = (a.uses || 0) + 1; dirty('t', id) }
   return { ...assetPub(id, a, ws), data: JSON.parse(a.data) };
 };
 H['asset.delete'] = async (ws, m) => {
@@ -1156,6 +1175,113 @@ H['asset.delete'] = async (ws, m) => {
   if (!Object.hasOwn(DB.assets, id) || DB.assets[id].owner.toLowerCase() !== ws.u) throw new Err('Ассет не найден.');
   delete DB.assets[id]; dirty('t', id); return 1;
 };
+
+function getClipRecord(id) {
+  if (typeof id !== 'string' || !/^c[a-f0-9]{16}$/.test(id)) return null;
+  const clip = Object.hasOwn(DB.assets, id) ? DB.assets[id] : null;
+  return clip && clip.type === 'clip' ? clip : null;
+}
+function publicClip(id, clip, ws) {
+  const following = Array.isArray(DB.accounts[ws.u].following) ? DB.accounts[ws.u].following : [];
+  const ownerKey = String(clip.owner || '').toLowerCase();
+  const likes = Array.isArray(clip.likes) ? clip.likes : [];
+  const comments = Array.isArray(clip.comments) ? clip.comments : [];
+  return {
+    id, caption: clip.caption || '', author: clip.owner, created: clip.created,
+    video: '/clip/' + id, likes: likes.length, liked: likes.includes(ws.u),
+    comments: comments.length, following: following.includes(ownerKey), mine: ownerKey === ws.u
+  };
+}
+H['clip.feed'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'clipfeed', 1, 8);
+  const mode = m.mode === 'following' ? 'following' : 'for-you';
+  const following = new Set(Array.isArray(a.following) ? a.following : []);
+  const ids = Object.keys(DB.assets).filter(id => {
+    const clip = DB.assets[id];
+    return clip && clip.type === 'clip' && (mode !== 'following' || following.has(String(clip.owner || '').toLowerCase()));
+  }).sort((x, y) => (+DB.assets[y].created || 0) - (+DB.assets[x].created || 0));
+  return { mode, items: ids.slice(0, 30).map(id => publicClip(id, DB.assets[id], ws)) };
+};
+H['clip.create'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'clipcreate', 0.003, 2);
+  const data = m.video;
+  if (typeof data !== 'string' || data.length > 1050000) throw new Err('Видео слишком большое. Максимум около 750 КБ.');
+  const match = /^data:video\/(mp4|webm);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(data);
+  if (!match) throw new Err('Поддерживаются только MP4 и WebM.');
+  const bytes = Buffer.from(match[2], 'base64');
+  if (bytes.length < 512 || bytes.length > 750000) throw new Err('Размер видео должен быть не больше 750 КБ.');
+  const mime = match[1].toLowerCase();
+  const valid = mime === 'mp4'
+    ? bytes.length > 12 && bytes.subarray(4, 8).toString() === 'ftyp'
+    : bytes.length > 4 && bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+  if (!valid) throw new Err('Файл не похож на видео MP4/WebM.');
+  const caption = cleanCommunityText(m.caption || '', 180);
+  const owned = Object.values(DB.assets).filter(x => x && x.type === 'clip' && String(x.owner || '').toLowerCase() === ws.u).length;
+  if (owned >= 8) throw new Err('Можно опубликовать не больше 8 клипов. Удали старый, чтобы добавить новый.');
+  const id = 'c' + crypto.randomBytes(8).toString('hex');
+  DB.assets[id] = {
+    type: 'clip', name: 'BloxClip', desc: caption, caption, owner: a.nick,
+    created: Date.now(), uses: 0, mime: mime === 'mp4' ? 'video/mp4' : 'video/webm',
+    b64: match[2], likes: [], comments: []
+  };
+  dirty('t', id);
+  return publicClip(id, DB.assets[id], ws);
+};
+H['clip.like'] = async (ws, m) => {
+  need(ws); rateUser(ws, 'cliplike', 0.2, 8);
+  const id = typeof m.id === 'string' ? m.id : '';
+  const clip = getClipRecord(id); if (!clip) throw new Err('Клип не найден.');
+  clip.likes = Array.isArray(clip.likes) ? clip.likes : [];
+  const had = clip.likes.includes(ws.u);
+  clip.likes = had ? clip.likes.filter(x => x !== ws.u) : [...clip.likes, ws.u].slice(-10000);
+  dirty('t', id);
+  return publicClip(id, clip, ws);
+};
+H['clip.comments'] = async (ws, m) => {
+  need(ws); rateUser(ws, 'clipcomments', 0.5, 6);
+  const id = typeof m.id === 'string' ? m.id : '';
+  const clip = getClipRecord(id); if (!clip) throw new Err('Клип не найден.');
+  return { items: (Array.isArray(clip.comments) ? clip.comments : []).slice(-50).reverse() };
+};
+H['clip.comment'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'clipcomment', 0.1, 5);
+  const id = typeof m.id === 'string' ? m.id : '';
+  const clip = getClipRecord(id); if (!clip) throw new Err('Клип не найден.');
+  const body = cleanCommunityText(m.body, 240); if (!body) throw new Err('Напиши комментарий.');
+  clip.comments = Array.isArray(clip.comments) ? clip.comments : [];
+  if (clip.comments.length >= 100) throw new Err('У этого клипа достигнут лимит комментариев.');
+  clip.comments.push({ id: 'cc' + crypto.randomBytes(7).toString('hex'), author: a.nick, body, created: Date.now() });
+  dirty('t', id);
+  return { items: clip.comments.slice(-50).reverse() };
+};
+H['clip.follow'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'clipfollow', 0.2, 6);
+  const user = typeof m.user === 'string' ? m.user.trim().toLowerCase() : '';
+  if (!user || !Object.hasOwn(DB.accounts, user)) throw new Err('Игрок не найден.');
+  if (user === ws.u) throw new Err('Нельзя подписаться на себя.');
+  a.following = Array.isArray(a.following) ? a.following : [];
+  const followed = a.following.includes(user);
+  a.following = followed ? a.following.filter(x => x !== user) : [...a.following, user].slice(-500);
+  dirty('a', ws.u);
+  return { following: !followed };
+};
+H['clip.delete'] = async (ws, m) => {
+  need(ws); rateUser(ws, 'clipdelete', 0.2, 4);
+  const id = typeof m.id === 'string' ? m.id : '';
+  const clip = getClipRecord(id);
+  if (!clip || String(clip.owner || '').toLowerCase() !== ws.u) throw new Err('Клип не найден.');
+  delete DB.assets[id]; dirty('t', id);
+  return { deleted: true };
+};
+H['clip.report'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'clipreport', 0.02, 3);
+  const id = typeof m.id === 'string' ? m.id : '';
+  if (!getClipRecord(id)) throw new Err('Клип не найден.');
+  const reason = clean(m.reason || 'Неподходящий контент', 100);
+  pushRep({ kind: 'clip', from: a.nick, target: id, reason, text: '' });
+  return { reported: true };
+};
+
 H['item.report'] = async (ws, m) => {
   need(ws); rateUser(ws, 'irep', 0.1, 5); const id = typeof m.item === 'string' ? m.item : '';
   if (!Object.hasOwn(DB.items, id)) throw new Err('Вещь не найдена.');
