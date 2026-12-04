@@ -1504,8 +1504,9 @@ H['studio.ai'] = async (ws, m) => {
   rateUser(ws, 'studioai', 0.12, 8);
   const qwenKey = String(process.env.QWEN_API_KEY || '').trim();
   const openaiKey = String(process.env.OPENAI_API_KEY || '').trim();
-  const useQwen = !!qwenKey;
-  const useOpenAI = !useQwen && !!openaiKey;
+  const requestedProvider = String(process.env.STUDIO_AI_PROVIDER || 'kilo').trim().toLowerCase();
+  const useQwen = requestedProvider === 'qwen' && !!qwenKey;
+  const useOpenAI = requestedProvider === 'openai' && !!openaiKey;
   const useKilo = !useQwen && !useOpenAI;
   const apiKey = useQwen ? qwenKey : useOpenAI ? openaiKey : '';
   const message = typeof m.message === 'string' ? m.message.trim().slice(0, 4000) : '';
