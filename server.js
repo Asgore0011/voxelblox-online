@@ -362,6 +362,8 @@ function cleanObjs(v, strict) {
   }
   return out;
 }
+const STUDIO_CLASSES = new Set(['Folder','ScreenGui','Frame','TextButton','TextLabel','TextBox','ImageLabel','ImageButton','ScrollingFrame','UICorner','UIStroke','UIListLayout','UIGridLayout','UIPadding','UIAspectRatioConstraint','RemoteEvent','RemoteFunction','BindableEvent','BoolValue','StringValue','NumberValue','IntValue','Tool','Part','PointLight','SpotLight','SurfaceLight','Attachment','ParticleEmitter']);
+const SCRIPT_CLASSES = new Set(['Script','LocalScript','ModuleScript']);
 function cleanScripts(v, strict) {
   const arr = parseMaybe(v);
   if (!Array.isArray(arr)) { if (strict) throw new Err('Некорректные скрипты.'); return [] }
@@ -370,14 +372,49 @@ function cleanScripts(v, strict) {
   for (const s of arr) {
     if (!s || typeof s !== 'object' || Array.isArray(s) || typeof s.code !== 'string') continue;
     if (s.code.length > MAX_LUA) { if (strict) throw new Err('Скрипт слишком длинный (максимум ' + MAX_LUA + ' символов).'); continue }
-    out.push({ n: clean(s.n, 60) || 'script', code: s.code });
+    const parentId = clean(s.parentId, 40);
+    out.push({
+      n: clean(s.n, 60) || 'script', code: s.code,
+      className: SCRIPT_CLASSES.has(s.className) ? s.className : 'Script',
+      parentId: /^[A-Za-z0-9_-]{1,40}$/.test(parentId) ? parentId : 'ServerScriptService'
+    });
   }
   return out;
 }
-function cleanContent(objs, scripts, strict) {
-  const o = JSON.stringify(cleanObjs(objs, strict)), s = JSON.stringify(cleanScripts(scripts, strict));
-  if (o.length + s.length > MAX_CONTENT) { if (strict) throw new Err('Плейс слишком большой — убери тяжёлые модели.'); return { objs: '[]', scripts: s.length < MAX_CONTENT ? s : '[]' } }
-  return { objs: o, scripts: s };
+function cleanStudioTree(v, strict) {
+  const arr = parseMaybe(v);
+  if (!Array.isArray(arr)) { if (strict) throw new Err('Некорректное дерево Explorer.'); return [] }
+  if (arr.length > 1000) { if (strict) throw new Err('Слишком много элементов Explorer (максимум 1000).'); arr.length = 1000 }
+  const out = [], ids = new Set();
+  for (const x of arr) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) continue;
+    const cls = STUDIO_CLASSES.has(x.className) ? x.className : 'Folder';
+    let id = typeof x.id === 'string' && /^[A-Za-z0-9_-]{1,24}$/.test(x.id) && !ids.has(x.id) ? x.id : newObjId();
+    ids.add(id);
+    const parentId = clean(x.parentId, 40);
+    const raw = x.props && typeof x.props === 'object' && !Array.isArray(x.props) ? x.props : {};
+    const color = v => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : null;
+    const props = {
+      x: num(raw.x, 0, 100, 30), y: num(raw.y, 0, 100, 30),
+      w: num(raw.w, 1, 100, 40), h: num(raw.h, 1, 100, 20),
+      text: clean(raw.text, 240), bg: color(raw.bg) || '#3b82f6',
+      color: color(raw.color) || '#ffffff', visible: raw.visible !== false,
+      textSize: num(raw.textSize, 8, 72, 18), radius: num(raw.radius, 0, 100, 4),
+      transparency: num(raw.transparency, 0, 1, 0)
+    };
+    if (typeof raw.image === 'string' && /^https:\/\//i.test(raw.image) && raw.image.length <= 2048) props.image = raw.image;
+    if (typeof raw.enabled === 'boolean') props.enabled = raw.enabled;
+    out.push({ id, n: clean(x.n, 40) || cls, className: cls, parentId: /^[A-Za-z0-9_-]{1,40}$/.test(parentId) ? parentId : 'StarterGui', props });
+  }
+  return out;
+}
+function cleanContent(objs, scripts, strict, tree) {
+  const o = JSON.stringify(cleanObjs(objs, strict)), s = JSON.stringify(cleanScripts(scripts, strict)), t = JSON.stringify(cleanStudioTree(tree, strict));
+  if (o.length + s.length + t.length > MAX_CONTENT) {
+    if (strict) throw new Err('Плейс слишком большой — убери тяжёлые модели или элементы GUI.');
+    return { objs: '[]', scripts: s.length < MAX_CONTENT ? s : '[]', tree: t.length < MAX_CONTENT ? t : '[]' };
+  }
+  return { objs: o, scripts: s, tree: t };
 }
 const COMMUNITY_EMOJIS = new Set(['👍', '❤️', '😂', '🔥', '💡', '👎']);
 function cleanCommunityText(s, max) {
@@ -451,7 +488,7 @@ function communityImage(value) {
 function normPlace(id, p) {
   if (!p || typeof p !== 'object' || typeof p.owner !== 'string') return null;
   const r = { name: clean(p.name, 30) || 'Плейс', owner: p.owner, plays: Math.max(0, Math.floor(+p.plays || 0)), created: +p.created || +p.updated || Date.now(), updated: +p.updated || Date.now() };
-  const c = cleanContent(p.objs, p.scripts, false); r.objs = c.objs; r.scripts = c.scripts;
+  const c = cleanContent(p.objs, p.scripts, false, p.tree); r.objs = c.objs; r.scripts = c.scripts; r.tree = c.tree;
   if (typeof p.desc === 'string') r.desc = clean(p.desc, 400);
   r.community = normCommunity(p.community);
   const ks = v => Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string' && x.length <= 16))].slice(0, 10) : [];
@@ -1465,7 +1502,7 @@ H['place.get'] = async (ws, m) => {
   need(ws); rateUser(ws, 'pget', 3, 15);
   const id = strId(m.place), p = id && Object.hasOwn(DB.places, id) ? DB.places[id] : null;
   if (!p) throw new Err('Плейс не найден.');
-  const out = { id, name: p.name, owner: p.owner, objs: p.objs, scripts: p.scripts, col: p.col || [], rev: p.rev || 0 };
+  const out = { id, name: p.name, owner: p.owner, objs: p.objs, scripts: p.scripts, tree: p.tree || '[]', col: p.col || [], rev: p.rev || 0 };
   if (p.blocks) out.blocks = p.blocks;
   return out;
 };
@@ -1476,10 +1513,10 @@ H['place.create'] = async (ws, m) => {
   const desc = clean(m.desc, 400);
   const mine = Object.values(DB.places).filter(p => p.owner.toLowerCase() === ws.u).length;
   if (mine >= MAX_PLACES_PER_USER) throw new Err('Достигнут лимит плейсов (' + MAX_PLACES_PER_USER + ').');
-  const c = cleanContent(m.objs, m.scripts, true);
+  const c = cleanContent(m.objs, m.scripts, true, m.tree);
   let id; do { id = 'p' + Date.now().toString(36) + crypto.randomBytes(4).toString('hex') } while (DB.places[id]);
   const now = Date.now();
-  DB.places[id] = { name, desc, owner: a.nick, plays: 0, created: now, updated: now, objs: c.objs, scripts: c.scripts };
+  DB.places[id] = { name, desc, owner: a.nick, plays: 0, created: now, updated: now, objs: c.objs, scripts: c.scripts, tree: c.tree };
   dirty('p', id); placesChanged(); return { id };
 };
 
@@ -1491,7 +1528,7 @@ H['place.save'] = async (ws, m) => {
   if (p.owner.toLowerCase() !== ws.u && !col.includes(ws.u)) throw new Err('Это не твой плейс.');
   if (col.length && m.force !== true && m.rev !== undefined && m.rev !== (p.rev || 0)) throw new Err('Соавтор уже сохранил новую версию плейса.', 'conflict');
   const c = cleanContent(m.objs, m.scripts, true);
-  p.objs = c.objs; p.scripts = c.scripts; p.updated = Date.now(); p.rev = (p.rev || 0) + 1; delete p.blocks;
+  p.objs = c.objs; p.scripts = c.scripts; p.tree = c.tree; p.updated = Date.now(); p.rev = (p.rev || 0) + 1; delete p.blocks;
   dirty('p', id); placesChanged(); return { rev: p.rev };
 };
 
