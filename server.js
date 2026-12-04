@@ -1555,7 +1555,7 @@ H['studio.ai'] = async (ws, m) => {
   ].join('\n');
   const input = history.concat([{
     role: 'user',
-    content: message + (context ? '\n\nТекущий контекст проекта VoxelBlox (JSON):\n' + context.slice(0, 10000) : '')
+    content: message + (context ? '\n\nТекущий контекст проекта VoxelBlox (JSON):\n' + context.slice(0, 4500) : '')
   }]);
   const model = String(useQwen
     ? (process.env.QWEN_MODEL || 'qwen-plus')
@@ -1576,8 +1576,8 @@ H['studio.ai'] = async (ws, m) => {
       response = await fetch(baseUrl + '/chat/completions', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ model, messages: [{ role: 'system', content: instructions }, ...input], max_tokens: 3000 }),
-        signal: AbortSignal.timeout(45000)
+        body: JSON.stringify({ model, messages: [{ role: 'system', content: instructions }, ...input], max_tokens: 1800 }),
+        signal: AbortSignal.timeout(90000)
       });
     } else {
       response = await fetch(baseUrl + '/responses', {
