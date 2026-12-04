@@ -1502,10 +1502,13 @@ H.unsub = async ws => { ws.subs = false; return 1 };
 H['studio.ai'] = async (ws, m) => {
   need(ws);
   rateUser(ws, 'studioai', 0.12, 8);
-  const apiKey = String(process.env.OPENAI_API_KEY || '').trim();
+  const qwenKey = String(process.env.QWEN_API_KEY || '').trim();
+  const openaiKey = String(process.env.OPENAI_API_KEY || '').trim();
+  const useQwen = !!qwenKey;
+  const apiKey = useQwen ? qwenKey : openaiKey;
   if (!apiKey) return {
     configured: false,
-    text: 'ИИ-помощник подключён к интерфейсу, но серверу ещё нужен API-ключ OpenAI. Добавь OPENAI_API_KEY в Environment сервиса VoxelBlox на Render. Ключ хранится только на сервере и не попадёт в APK.'
+    text: 'ИИ-помощник подключён к интерфейсу, но серверу нужен API-ключ. Добавь QWEN_API_KEY (Qwen) или OPENAI_API_KEY (OpenAI) в Environment сервиса VoxelBlox на Render. Ключ хранится только на сервере и не попадёт в APK.'
   };
   const message = typeof m.message === 'string' ? m.message.trim().slice(0, 4000) : '';
   if (!message) throw new Err('Напиши сообщение для ИИ.');
@@ -1555,15 +1558,27 @@ H['studio.ai'] = async (ws, m) => {
     role: 'user',
     content: message + (context ? '\n\nТекущий контекст проекта VoxelBlox (JSON):\n' + context.slice(0, 10000) : '')
   }]);
-  const model = String(process.env.OPENAI_MODEL || 'gpt-6.2-astra').trim().slice(0, 80);
+  const model = String(useQwen ? (process.env.QWEN_MODEL || 'qwen-plus') : (process.env.OPENAI_MODEL || 'gpt-6.2-astra')).trim().slice(0, 80);
+  const baseUrl = useQwen
+    ? String(process.env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1').trim().replace(/\\/+$/, '')
+    : 'https://api.openai.com/v1';
   let response;
   try {
-    response = await fetch('https://api.openai.com/v1/responses', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, instructions, input, max_output_tokens: 3000 }),
-      signal: AbortSignal.timeout(45000)
-    });
+    if (useQwen) {
+      response = await fetch(baseUrl + '/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, messages: [{ role: 'system', content: instructions }, ...input], max_tokens: 3000 }),
+        signal: AbortSignal.timeout(45000)
+      });
+    } else {
+      response = await fetch(baseUrl + '/responses', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, instructions, input, max_output_tokens: 3000 }),
+        signal: AbortSignal.timeout(45000)
+      });
+    }
   } catch (e) {
     throw new Err('Не удалось связаться с ИИ-сервисом. Проверь подключение сервера и повтори попытку.');
   }
@@ -1571,18 +1586,25 @@ H['studio.ai'] = async (ws, m) => {
   try { data = await response.json() } catch { throw new Err('ИИ-сервис вернул некорректный ответ.') }
   if (!response.ok) {
     const msg = data && data.error && typeof data.error.message === 'string' ? data.error.message.slice(0, 180) : 'HTTP ' + response.status;
-    if (response.status === 401 || response.status === 403) throw new Err('OpenAI не принял API-ключ. Проверь OPENAI_API_KEY в Render.');
-    if (response.status === 429) throw new Err('Лимит или баланс OpenAI API исчерпан. Проверь usage и billing аккаунта OpenAI.');
-    throw new Err('Ошибка OpenAI API: ' + msg);
+    if (response.status === 401 || response.status === 403) throw new Err((useQwen ? 'Qwen' : 'OpenAI') + ' не принял API-ключ. Проверь ключ и регион в Render.');
+    if (response.status === 429) throw new Err((useQwen ? 'Лимит или бесплатная квота Qwen исчерпана.' : 'Лимит или баланс OpenAI API исчерпан.') + ' Проверь квоту и настройки оплаты у провайдера.');
+    throw new Err('Ошибка ' + (useQwen ? 'Qwen' : 'OpenAI') + ' API: ' + msg);
   }
-  let output = typeof data.output_text === 'string' ? data.output_text : '';
-  if (!output && Array.isArray(data.output)) {
-    output = data.output.flatMap(item => Array.isArray(item.content) ? item.content : [])
-      .filter(x => x && (x.type === 'output_text' || typeof x.text === 'string'))
-      .map(x => String(x.text || '')).join('\n');
+  let output = '';
+  if (useQwen) {
+    const choice = Array.isArray(data.choices) ? data.choices[0] : null;
+    const content = choice && choice.message && choice.message.content;
+    output = typeof content === 'string' ? content : Array.isArray(content) ? content.map(x => x && x.text || '').join('\\n') : '';
+  } else {
+    output = typeof data.output_text === 'string' ? data.output_text : '';
+    if (!output && Array.isArray(data.output)) {
+      output = data.output.flatMap(item => Array.isArray(item.content) ? item.content : [])
+        .filter(x => x && (x.type === 'output_text' || typeof x.text === 'string'))
+        .map(x => String(x.text || '')).join('\\n');
+    }
   }
   if (!output.trim()) throw new Err('ИИ вернул пустой ответ. Попробуй переформулировать запрос.');
-  return { configured: true, model, text: output.slice(0, 18000) };
+  return { configured: true, provider: useQwen ? 'qwen' : 'openai', model, text: output.slice(0, 18000) };
 };
 
 H['place.get'] = async (ws, m) => {
