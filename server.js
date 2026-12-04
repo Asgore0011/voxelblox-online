@@ -1499,6 +1499,92 @@ H['egg.set'] = async (ws, m) => { const a = need(ws); rateUser(ws, 'eggs', 2, 10
 H.sub = async ws => { need(ws); if (!take('sub:' + ws.u, 0.5, 5)) throw new Err('Слишком часто.'); ws.subs = true; send(ws, snapFor(ws)); return 1 };
 H.unsub = async ws => { ws.subs = false; return 1 };
 
+H['studio.ai'] = async (ws, m) => {
+  need(ws);
+  rateUser(ws, 'studioai', 0.12, 8);
+  const apiKey = String(process.env.OPENAI_API_KEY || '').trim();
+  if (!apiKey) return {
+    configured: false,
+    text: 'ИИ-помощник подключён к интерфейсу, но серверу ещё нужен API-ключ OpenAI. Добавь OPENAI_API_KEY в Environment сервиса VoxelBlox на Render. Ключ хранится только на сервере и не попадёт в APK.'
+  };
+  const message = typeof m.message === 'string' ? m.message.trim().slice(0, 4000) : '';
+  if (!message) throw new Err('Напиши сообщение для ИИ.');
+  const rawHistory = Array.isArray(m.history) ? m.history.slice(-8) : [];
+  const history = [];
+  for (const item of rawHistory) {
+    if (!item || typeof item !== 'object') continue;
+    const role = item.role === 'assistant' ? 'assistant' : item.role === 'user' ? 'user' : '';
+    const content = typeof item.content === 'string' ? item.content.trim().slice(0, 2500) : '';
+    if (role && content) history.push({ role, content });
+  }
+  let context = '';
+  try {
+    const c = m.context && typeof m.context === 'object' && !Array.isArray(m.context) ? m.context : {};
+    context = JSON.stringify({
+      place: clean(c.place, 60),
+      objects: (Array.isArray(c.objects) ? c.objects : []).slice(0, 35).map(x => ({
+        name: clean(x.name, 40), type: clean(x.type, 20),
+        position: Array.isArray(x.position) ? x.position.slice(0, 3) : undefined,
+        size: Array.isArray(x.size) ? x.size.slice(0, 3) : undefined,
+        color: clean(x.color, 8)
+      })),
+      explorer: (Array.isArray(c.explorer) ? c.explorer : []).slice(0, 60).map(x => ({
+        name: clean(x.name, 40), className: clean(x.className, 30), parent: clean(x.parent, 40)
+      })),
+      scripts: (Array.isArray(c.scripts) ? c.scripts : []).slice(0, 8).map(x => ({
+        name: clean(x.name, 60), className: clean(x.className, 30), parent: clean(x.parent, 40),
+        code: typeof x.code === 'string' ? x.code.slice(0, 1200) : ''
+      })),
+      selected: c.selected && typeof c.selected === 'object' ? {
+        name: clean(c.selected.name, 40), className: clean(c.selected.className, 30)
+      } : null
+    });
+  } catch { context = '' }
+  const instructions = [
+    'Ты — встроенный помощник VoxelBlox Studio. Отвечай по-русски, дружелюбно и практично.',
+    'ВАЖНО: VoxelBlox — отдельный движок, не Roblox. Не выдумывай Roblox API и не обещай совместимость с Roblox.',
+    'Lua-скрипты плейсов запускаются в ограниченной песочнице VoxelBlox. Доступен глобальный BV API:',
+    'BV.say(text), BV.log(text), BV.beep(frequency,duration), BV.onTick(function(dt) ... end), BV.onTouch(objectName,function() ... end), BV.onKey(keyName,function() ... end), BV.onSelected(objectName,function() ... end), BV.onDeselected(objectName,function() ... end), BV.onButton1Down(objectName,function() ... end), BV.onButton1Up(objectName,function() ... end), BV.move(name,x,y,z), BV.rotate(name,x,y,z), BV.scale(name,x,y,z), BV.color(name,hex), BV.show(name,boolean), BV.get(name,axis), BV.play(soundName), BV.stop(soundName), BV.playAnim(rigName,animationName), BV.stopAnim(rigName), BV.px(), BV.py(), BV.pz(), BV.tp(x,y,z), BV.jump(power), BV.speed(value), BV.time().',
+    'Используй только эти функции и стандартный Lua. Не применяй game:GetService, Instance.new, workspace, script.Parent, RemoteEvent Roblox или Roblox services: они пока не реализованы.',
+    'Если пользователь просит скрипт, объясни кратко, затем обязательно выдай готовый код в одном блоке ' + String.fromCharCode(96,96,96) + 'lua ... ' + String.fromCharCode(96,96,96) + '; код должен быть безопасным и понятным.',
+    'Если пользователь просит GUI, выдай также JSON в блоке ' + String.fromCharCode(96,96,96) + 'json ... ' + String.fromCharCode(96,96,96) + ' по схеме: {"screenGui":"MainUI","elements":[{"type":"Frame|TextButton|TextLabel|TextBox|ImageLabel|ImageButton|ScrollingFrame|UICorner|UIStroke","name":"Panel","parent":"MainUI","x":10,"y":10,"width":80,"height":70,"text":"...","background":"#202b42","color":"#ffffff","textSize":18,"radius":8}]}. Координаты и размеры задаются в процентах 0–100. Для дочерних элементов parent должен быть именем существующего элемента или screenGui.',
+    'Не утверждай, что код уже применён или запущен. Пользователь сам нажимает кнопку добавления в Explorer.',
+    'При запросе обычного объяснения не добавляй ненужный код. Уточняй, если требований недостаточно.'
+  ].join('\n');
+  const input = history.concat([{
+    role: 'user',
+    content: message + (context ? '\n\nТекущий контекст проекта VoxelBlox (JSON):\n' + context.slice(0, 10000) : '')
+  }]);
+  const model = String(process.env.OPENAI_MODEL || 'gpt-6.2-astra').trim().slice(0, 80);
+  let response;
+  try {
+    response = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, instructions, input, max_output_tokens: 3000 }),
+      signal: AbortSignal.timeout(45000)
+    });
+  } catch (e) {
+    throw new Err('Не удалось связаться с ИИ-сервисом. Проверь подключение сервера и повтори попытку.');
+  }
+  let data;
+  try { data = await response.json() } catch { throw new Err('ИИ-сервис вернул некорректный ответ.') }
+  if (!response.ok) {
+    const msg = data && data.error && typeof data.error.message === 'string' ? data.error.message.slice(0, 180) : 'HTTP ' + response.status;
+    if (response.status === 401 || response.status === 403) throw new Err('OpenAI не принял API-ключ. Проверь OPENAI_API_KEY в Render.');
+    if (response.status === 429) throw new Err('Лимит или баланс OpenAI API исчерпан. Проверь usage и billing аккаунта OpenAI.');
+    throw new Err('Ошибка OpenAI API: ' + msg);
+  }
+  let output = typeof data.output_text === 'string' ? data.output_text : '';
+  if (!output && Array.isArray(data.output)) {
+    output = data.output.flatMap(item => Array.isArray(item.content) ? item.content : [])
+      .filter(x => x && (x.type === 'output_text' || typeof x.text === 'string'))
+      .map(x => String(x.text || '')).join('\n');
+  }
+  if (!output.trim()) throw new Err('ИИ вернул пустой ответ. Попробуй переформулировать запрос.');
+  return { configured: true, model, text: output.slice(0, 18000) };
+};
+
 H['place.get'] = async (ws, m) => {
   need(ws); rateUser(ws, 'pget', 3, 15);
   const id = strId(m.place), p = id && Object.hasOwn(DB.places, id) ? DB.places[id] : null;
