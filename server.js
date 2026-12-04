@@ -1505,11 +1505,9 @@ H['studio.ai'] = async (ws, m) => {
   const qwenKey = String(process.env.QWEN_API_KEY || '').trim();
   const openaiKey = String(process.env.OPENAI_API_KEY || '').trim();
   const useQwen = !!qwenKey;
-  const apiKey = useQwen ? qwenKey : openaiKey;
-  if (!apiKey) return {
-    configured: false,
-    text: 'ИИ-помощник подключён к интерфейсу, но серверу нужен API-ключ. Добавь QWEN_API_KEY (Qwen) или OPENAI_API_KEY (OpenAI) в Environment сервиса VoxelBlox на Render. Ключ хранится только на сервере и не попадёт в APK.'
-  };
+  const useOpenAI = !useQwen && !!openaiKey;
+  const useKilo = !useQwen && !useOpenAI;
+  const apiKey = useQwen ? qwenKey : useOpenAI ? openaiKey : '';
   const message = typeof m.message === 'string' ? m.message.trim().slice(0, 4000) : '';
   if (!message) throw new Err('Напиши сообщение для ИИ.');
   const rawHistory = Array.isArray(m.history) ? m.history.slice(-8) : [];
@@ -1558,16 +1556,25 @@ H['studio.ai'] = async (ws, m) => {
     role: 'user',
     content: message + (context ? '\n\nТекущий контекст проекта VoxelBlox (JSON):\n' + context.slice(0, 10000) : '')
   }]);
-  const model = String(useQwen ? (process.env.QWEN_MODEL || 'qwen-plus') : (process.env.OPENAI_MODEL || 'gpt-6.2-astra')).trim().slice(0, 80);
+  const model = String(useQwen
+    ? (process.env.QWEN_MODEL || 'qwen-plus')
+    : useKilo
+      ? (process.env.KILO_FREE_MODEL || 'z-ai/glm-5:free')
+      : (process.env.OPENAI_MODEL || 'gpt-6.2-astra')).trim().slice(0, 80);
   const baseUrl = useQwen
     ? String(process.env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1').trim().replace(/\\/+$/, '')
-    : 'https://api.openai.com/v1';
+    : useKilo
+      ? String(process.env.KILO_BASE_URL || 'https://ai-gateway.kilo.ai/api/v1').trim().replace(/\\/+$/, '')
+      : 'https://api.openai.com/v1';
+  const providerName = useQwen ? 'Qwen' : useKilo ? 'Kilo (бесплатная модель)' : 'OpenAI';
   let response;
   try {
-    if (useQwen) {
+    if (useQwen || useKilo) {
+      const headers = { 'Content-Type': 'application/json' };
+      if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
       response = await fetch(baseUrl + '/chat/completions', {
         method: 'POST',
-        headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ model, messages: [{ role: 'system', content: instructions }, ...input], max_tokens: 3000 }),
         signal: AbortSignal.timeout(45000)
       });
@@ -1586,12 +1593,12 @@ H['studio.ai'] = async (ws, m) => {
   try { data = await response.json() } catch { throw new Err('ИИ-сервис вернул некорректный ответ.') }
   if (!response.ok) {
     const msg = data && data.error && typeof data.error.message === 'string' ? data.error.message.slice(0, 180) : 'HTTP ' + response.status;
-    if (response.status === 401 || response.status === 403) throw new Err((useQwen ? 'Qwen' : 'OpenAI') + ' не принял API-ключ. Проверь ключ и регион в Render.');
-    if (response.status === 429) throw new Err((useQwen ? 'Лимит или бесплатная квота Qwen исчерпана.' : 'Лимит или баланс OpenAI API исчерпан.') + ' Проверь квоту и настройки оплаты у провайдера.');
-    throw new Err('Ошибка ' + (useQwen ? 'Qwen' : 'OpenAI') + ' API: ' + msg);
+    if (response.status === 401 || response.status === 403) throw new Err(providerName + ' отклонил запрос. Проверь доступность бесплатной модели и настройки провайдера.');
+    if (response.status === 429) throw new Err((useKilo ? 'Бесплатный лимит Kilo на этот IP исчерпан.' : providerName + ': лимит или квота исчерпаны.') + ' Попробуй позже.');
+    throw new Err('Ошибка ' + providerName + ' API: ' + msg);
   }
   let output = '';
-  if (useQwen) {
+  if (useQwen || useKilo) {
     const choice = Array.isArray(data.choices) ? data.choices[0] : null;
     const content = choice && choice.message && choice.message.content;
     output = typeof content === 'string' ? content : Array.isArray(content) ? content.map(x => x && x.text || '').join('\\n') : '';
