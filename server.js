@@ -382,6 +382,7 @@ function cleanScripts(v, strict) {
   return out;
 }
 function cleanStudioTree(v, strict) {
+  if (v === undefined || v === null || v === '') v = [];
   const arr = parseMaybe(v);
   if (!Array.isArray(arr)) { if (strict) throw new Err('Некорректное дерево Explorer.'); return [] }
   if (arr.length > 1000) { if (strict) throw new Err('Слишком много элементов Explorer (максимум 1000).'); arr.length = 1000 }
