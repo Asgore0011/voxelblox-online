@@ -1593,10 +1593,9 @@ H['studio.ai'] = async (ws, m) => {
       // Use one canonical gateway endpoint. Retrying three equivalent endpoints
       // multiplied the latency and made the mobile client give up before fallback.
       const endpoint = 'https://ai-gateway.kilo.ai/api/v1';
-      const fallbackModel = String(process.env.KILO_FREE_FALLBACK_MODEL || 'nvidia/nemotron-3.5-super-vl:free').trim();
-      // Keep the coding model first, then Kilo's dynamic free router, then one fixed fallback.
-      const candidates = [model, 'kilo-auto/free', fallbackModel]
-        .filter((v, i, a) => v && a.indexOf(v) === i);
+      // Kilo Auto Free handles model rotation upstream. Do not fan out to several
+      // slow free providers from our server; keep one request per user turn.
+      const candidates = [model].filter(Boolean);
       let lastNetworkError = '';
       let lastHttpError = '';
       let completed = false;
@@ -1610,10 +1609,10 @@ H['studio.ai'] = async (ws, m) => {
             body: JSON.stringify({
               model: actualModel,
               messages: [{ role: 'system', content: instructions }, ...input],
-              max_tokens: 4200,
+              max_tokens: 3000,
               temperature: 0.15
             }),
-            signal: AbortSignal.timeout(22000)
+            signal: AbortSignal.timeout(95000)
           });
           if (candidateResponse.ok) {
             response = candidateResponse;
