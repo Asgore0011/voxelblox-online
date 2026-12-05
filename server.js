@@ -49,6 +49,11 @@ const TRUST_HOPS = process.env.TRUST_PROXY == null || process.env.TRUST_PROXY ==
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 class Err extends Error { constructor(msg, code) { super(msg); this.code = code } }
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+function headersForKiloFallback(apiKey) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
+  return headers;
+}
 const nul = () => Object.create(null);   // объекты без прототипа: ник "__proto__" не сломает сервер
 const EMAIL_RE = /^[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,24}$/;
 const EMAILS = new Map();   // подтверждённая почта -> ключ аккаунта (одна почта = один аккаунт)
@@ -1573,6 +1578,7 @@ H['studio.ai'] = async (ws, m) => {
     role: 'user',
     content: message + (context ? '\n\nТекущий контекст проекта VoxelBlox (JSON):\n' + context.slice(0, 12000) : '')
   }]);
+  const completionMessages = [{ role: 'system', content: instructions }, ...input];
   const model = String(useQwen
     ? (process.env.QWEN_MODEL || 'qwen-plus')
     : useKilo
@@ -1608,7 +1614,7 @@ H['studio.ai'] = async (ws, m) => {
             headers,
             body: JSON.stringify({
               model: actualModel,
-              messages: [{ role: 'system', content: instructions }, ...input],
+              messages: completionMessages,
               max_tokens: 3000,
               temperature: 0.15
             }),
@@ -1679,20 +1685,82 @@ H['studio.ai'] = async (ws, m) => {
     if (response.status === 429) throw new Err((useKilo ? 'Бесплатный лимит Kilo на этот IP исчерпан.' : providerName + ': лимит или квота исчерпаны.') + ' Попробуй позже.');
     throw new Err('Ошибка ' + providerName + ' API: ' + msg);
   }
+  const extractText = (value, depth = 0) => {
+    if (depth > 5 || value == null) return '';
+    if (typeof value === 'string') return value.trim();
+    if (Array.isArray(value)) return value.map(v => extractText(v, depth + 1)).filter(Boolean).join('\n');
+    if (typeof value === 'object') {
+      // OpenAI-compatible gateways differ: content can be a string, text part,
+      // or a nested array of content blocks. Never read hidden reasoning fields.
+      for (const key of ['text', 'output_text', 'content', 'value']) {
+        if (value[key] !== undefined && value[key] !== value) {
+          const found = extractText(value[key], depth + 1);
+          if (found) return found;
+        }
+      }
+    }
+    return '';
+  };
+  const choice = Array.isArray(data.choices) ? data.choices[0] : null;
+  const msg = choice && choice.message && typeof choice.message === 'object' ? choice.message : null;
   let output = '';
   if (useQwen || useKilo) {
-    const choice = Array.isArray(data.choices) ? data.choices[0] : null;
-    const content = choice && choice.message && choice.message.content;
-    output = typeof content === 'string' ? content : Array.isArray(content) ? content.map(x => x && x.text || '').join('\\n') : '';
+    output = extractText(msg && msg.content)
+      || extractText(msg && msg.text)
+      || extractText(choice && choice.text)
+      || extractText(choice && choice.delta && choice.delta.content)
+      || extractText(msg && msg.refusal);
   } else {
-    output = typeof data.output_text === 'string' ? data.output_text : '';
+    output = extractText(data.output_text) || extractText(data.output);
     if (!output && Array.isArray(data.output)) {
-      output = data.output.flatMap(item => Array.isArray(item.content) ? item.content : [])
-        .filter(x => x && (x.type === 'output_text' || typeof x.text === 'string'))
-        .map(x => String(x.text || '')).join('\\n');
+      output = data.output.map(item => extractText(item && item.content)).filter(Boolean).join('\n');
     }
   }
-  if (!output.trim()) throw new Err('ИИ вернул пустой ответ. Попробуй переформулировать запрос.');
+  if (!output.trim() && useKilo) {
+    const shape = {
+      topKeys: Object.keys(data || {}).slice(0, 20),
+      choices: Array.isArray(data.choices) ? data.choices.length : 0,
+      choiceKeys: choice && typeof choice === 'object' ? Object.keys(choice).slice(0, 20) : [],
+      messageKeys: msg ? Object.keys(msg).slice(0, 20) : [],
+      contentType: msg && msg.content !== undefined ? (Array.isArray(msg.content) ? 'array' : typeof msg.content) : 'missing',
+      finishReason: choice && choice.finish_reason || null
+    };
+    log('Studio AI: Kilo returned HTTP 200 without readable text; response shape:', JSON.stringify(shape));
+    // Some free-route backends return an empty ChatCompletion despite HTTP 200.
+    // Retry once against the configured fixed fallback, within the mobile client's
+    // overall request window; do not loop through every model/endpoint.
+    const fallback = String(process.env.KILO_FREE_FALLBACK_MODEL || 'nvidia/nemotron-3.5-super-vl:free').trim();
+    if (fallback && fallback !== actualModel) {
+      try {
+        const retryResponse = await fetch('https://ai-gateway.kilo.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: { ...headersForKiloFallback(apiKey) },
+          body: JSON.stringify({ model: fallback, messages: completionMessages, max_tokens: 3000, temperature: 0.15 }),
+          signal: AbortSignal.timeout(48000)
+        });
+        if (retryResponse.ok) {
+          const retryData = await retryResponse.json();
+          const retryChoice = Array.isArray(retryData.choices) ? retryData.choices[0] : null;
+          const retryMessage = retryChoice && retryChoice.message;
+          output = extractText(retryMessage && retryMessage.content)
+            || extractText(retryMessage && retryMessage.text)
+            || extractText(retryChoice && retryChoice.text)
+            || extractText(retryMessage && retryMessage.refusal);
+          if (output) {
+            actualModel = fallback;
+            log('Studio AI: fallback model returned readable text:', actualModel);
+          } else {
+            log('Studio AI: fallback model also returned no readable text; finish reason:', retryChoice && retryChoice.finish_reason || 'unknown');
+          }
+        } else {
+          log('Studio AI: fallback model HTTP error:', retryResponse.status);
+        }
+      } catch (retryError) {
+        log('Studio AI: fallback model request failed:', String(retryError && retryError.message || retryError).slice(0, 140));
+      }
+    }
+  }
+  if (!output.trim()) throw new Err('Модель ответила без текста. Бесплатный маршрут Kilo сейчас отдаёт пустой результат; попробуй ещё раз позже.');
   return { configured: true, provider: useQwen ? 'qwen' : useKilo ? 'kilo' : 'openai', model: actualModel, text: output.slice(0, 18000) };
 };
 
