@@ -1589,9 +1589,9 @@ H['studio.ai'] = async (ws, m) => {
   try {
     if (useKilo) {
       const headers = { 'Content-Type': 'application/json' };
-      // Kilo allows anonymous requests for models marked free.
-      const isFreeTier = /:free$/.test(model) || model === 'kilo-auto/free';
-      if (apiKey && !isFreeTier) headers.Authorization = 'Bearer ' + apiKey;
+      // Send the configured account API key for free and paid routes alike.
+      // Omitting it forces anonymous gateway access and may trigger the signup/429 response.
+      if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
       const fallbackModel = String(process.env.KILO_FREE_FALLBACK_MODEL || 'nvidia/nemotron-3.5-super-vl:free').trim();
       const candidates = [model, fallbackModel, 'nvidia/nemotron-3-ultra-550b-a55b:free', 'kilo-auto/free']
         .filter((v, i, a) => v && a.indexOf(v) === i);
