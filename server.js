@@ -1589,68 +1589,64 @@ H['studio.ai'] = async (ws, m) => {
   try {
     if (useKilo) {
       const headers = { 'Content-Type': 'application/json' };
-      // Send the configured account API key for free and paid routes alike.
-      // Omitting it forces anonymous gateway access and may trigger the signup/429 response.
       if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
+      // Use one canonical gateway endpoint. Retrying three equivalent endpoints
+      // multiplied the latency and made the mobile client give up before fallback.
+      const endpoint = 'https://ai-gateway.kilo.ai/api/v1';
       const fallbackModel = String(process.env.KILO_FREE_FALLBACK_MODEL || 'nvidia/nemotron-3.5-super-vl:free').trim();
-      const candidates = [model, fallbackModel, 'nvidia/nemotron-3-ultra-550b-a55b:free', 'kilo-auto/free']
+      // Keep the coding model first, then Kilo's dynamic free router, then one fixed fallback.
+      const candidates = [model, 'kilo-auto/free', fallbackModel]
         .filter((v, i, a) => v && a.indexOf(v) === i);
-      const endpoints = [
-        'https://ai-gateway.kilo.ai/api/v1',
-        baseUrl,
-        'https://api.kilo.ai/api/gateway'
-      ].filter((v, i, a) => v && a.indexOf(v) === i);
       let lastNetworkError = '';
       let lastHttpError = '';
       let completed = false;
-      requestLoop: for (const endpoint of endpoints) {
-        for (const candidate of candidates) {
-          actualModel = candidate;
-          try {
-            const candidateResponse = await fetch(endpoint + '/chat/completions', {
-              method: 'POST',
-              headers,
-              body: JSON.stringify({
-                model: actualModel,
-                messages: [{ role: 'system', content: instructions }, ...input],
-                max_tokens: 6000,
-                temperature: 0.15
-              }),
-              signal: AbortSignal.timeout(28000)
-            });
-            if (candidateResponse.ok) {
-              response = candidateResponse;
-              completed = true;
-              log('Studio AI: Kilo connected via ' + endpoint + ' using model ' + actualModel);
-              break requestLoop;
-            }
-            const httpStatus = candidateResponse.status;
-            let detail = '';
-            try {
-              const rawError = await candidateResponse.clone().text();
-              try {
-                const errorBody = JSON.parse(rawError);
-                detail = errorBody && errorBody.error && errorBody.error.message
-                  ? String(errorBody.error.message).slice(0, 180)
-                  : rawError.slice(0, 180);
-              } catch { detail = rawError.slice(0, 180); }
-            } catch { }
-            lastHttpError = 'HTTP ' + httpStatus + (detail ? ': ' + detail : '');
-            log('Studio AI: Kilo endpoint ' + endpoint + ', model ' + actualModel + ' returned ' + lastHttpError);
-            // 404 may mean a stale endpoint or an unavailable model: try the next combination.
-            if ([400, 401, 403, 404, 408, 429, 500, 502, 503, 504].includes(httpStatus)) continue;
-            throw new Err('Kilo вернул ' + lastHttpError + '.');
-          } catch (e) {
-            if (e instanceof Err) throw e;
-            const causeCode = e && e.cause && e.cause.code ? String(e.cause.code) : '';
-            lastNetworkError = String(e && e.message || e).slice(0, 140) + (causeCode ? ' (' + causeCode + ')' : '');
-            log('Studio AI: Kilo endpoint ' + endpoint + ', model ' + actualModel + ' network error: ' + lastNetworkError);
+      for (const candidate of candidates) {
+        actualModel = candidate;
+        const startedAt = Date.now();
+        try {
+          const candidateResponse = await fetch(endpoint + '/chat/completions', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: actualModel,
+              messages: [{ role: 'system', content: instructions }, ...input],
+              max_tokens: 4200,
+              temperature: 0.15
+            }),
+            signal: AbortSignal.timeout(22000)
+          });
+          if (candidateResponse.ok) {
+            response = candidateResponse;
+            completed = true;
+            log('Studio AI: Kilo connected using ' + actualModel + ' in ' + (Date.now() - startedAt) + 'ms');
+            break;
           }
+          const httpStatus = candidateResponse.status;
+          let detail = '';
+          try {
+            const rawError = await candidateResponse.clone().text();
+            try {
+              const errorBody = JSON.parse(rawError);
+              detail = errorBody && errorBody.error && errorBody.error.message
+                ? String(errorBody.error.message).slice(0, 180)
+                : rawError.slice(0, 180);
+            } catch { detail = rawError.slice(0, 180); }
+          } catch { }
+          lastHttpError = 'HTTP ' + httpStatus + (detail ? ': ' + detail : '');
+          log('Studio AI: Kilo model ' + actualModel + ' returned ' + lastHttpError + ' in ' + (Date.now() - startedAt) + 'ms');
+          // Try the next distinct free route on rate limits or provider availability errors.
+          if ([400, 401, 403, 404, 408, 429, 500, 502, 503, 504].includes(httpStatus)) continue;
+          throw new Err('Kilo вернул ' + lastHttpError + '.');
+        } catch (e) {
+          if (e instanceof Err) throw e;
+          const causeCode = e && e.cause && e.cause.code ? String(e.cause.code) : '';
+          lastNetworkError = String(e && e.message || e).slice(0, 140) + (causeCode ? ' (' + causeCode + ')' : '');
+          log('Studio AI: Kilo model ' + actualModel + ' network error after ' + (Date.now() - startedAt) + 'ms: ' + lastNetworkError);
         }
       }
       if (!completed) {
         const reason = lastHttpError || lastNetworkError || 'неизвестная ошибка шлюза';
-        throw new Err('Kilo не смог ответить. Последняя ошибка: ' + reason + '. Попробуй позже.');
+        throw new Err('Бесплатные модели Kilo сейчас не ответили вовремя. Последняя ошибка: ' + reason + '. Попробуй ещё раз чуть позже.');
       }
     } else if (useQwen) {
       const headers = { 'Content-Type': 'application/json' };
