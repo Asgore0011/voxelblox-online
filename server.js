@@ -1615,8 +1615,10 @@ H['studio.ai'] = async (ws, m) => {
             body: JSON.stringify({
               model: actualModel,
               messages: completionMessages,
-              max_tokens: 3000,
-              temperature: 0.15
+              max_tokens: 8000,
+              temperature: 0.15,
+              reasoning: { effort: 'none' },
+              include_reasoning: false
             }),
             signal: AbortSignal.timeout(95000)
           });
@@ -1692,7 +1694,7 @@ H['studio.ai'] = async (ws, m) => {
     if (typeof value === 'object') {
       // OpenAI-compatible gateways differ: content can be a string, text part,
       // or a nested array of content blocks. Never read hidden reasoning fields.
-      for (const key of ['text', 'output_text', 'content', 'value']) {
+      for (const key of ['text', 'output_text', 'content', 'parts', 'data', 'result', 'value']) {
         if (value[key] !== undefined && value[key] !== value) {
           const found = extractText(value[key], depth + 1);
           if (found) return found;
@@ -1723,7 +1725,13 @@ H['studio.ai'] = async (ws, m) => {
       choiceKeys: choice && typeof choice === 'object' ? Object.keys(choice).slice(0, 20) : [],
       messageKeys: msg ? Object.keys(msg).slice(0, 20) : [],
       contentType: msg && msg.content !== undefined ? (Array.isArray(msg.content) ? 'array' : typeof msg.content) : 'missing',
-      finishReason: choice && choice.finish_reason || null
+      finishReason: choice && choice.finish_reason || null,
+      usage: data.usage && {
+        completion_tokens: data.usage.completion_tokens,
+        completion_tokens_details: data.usage.completion_tokens_details
+      },
+      contentKeys: msg && msg.content && typeof msg.content === 'object' && !Array.isArray(msg.content)
+        ? Object.keys(msg.content).slice(0, 20) : []
     };
     log('Studio AI: Kilo returned HTTP 200 without readable text; response shape:', JSON.stringify(shape));
     // Some free-route backends return an empty ChatCompletion despite HTTP 200.
@@ -1735,7 +1743,10 @@ H['studio.ai'] = async (ws, m) => {
         const retryResponse = await fetch('https://ai-gateway.kilo.ai/api/v1/chat/completions', {
           method: 'POST',
           headers: { ...headersForKiloFallback(apiKey) },
-          body: JSON.stringify({ model: fallback, messages: completionMessages, max_tokens: 3000, temperature: 0.15 }),
+          body: JSON.stringify({
+            model: fallback, messages: completionMessages, max_tokens: 8000, temperature: 0.15,
+            reasoning: { effort: 'none' }, include_reasoning: false
+          }),
           signal: AbortSignal.timeout(48000)
         });
         if (retryResponse.ok) {
