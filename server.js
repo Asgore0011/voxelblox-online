@@ -1548,9 +1548,9 @@ H['studio.ai'] = async (ws, m) => {
     'Lua-скрипты плейсов запускаются в ограниченной песочнице VoxelBlox. Доступен глобальный BV API:',
     'BV.say(text), BV.log(text), BV.beep(frequency,duration), BV.onTick(function(dt) ... end), BV.onTouch(objectName,function() ... end), BV.onKey(keyName,function() ... end), BV.onSelected(objectName,function() ... end), BV.onDeselected(objectName,function() ... end), BV.onButton1Down(objectName,function() ... end), BV.onButton1Up(objectName,function() ... end), BV.move(name,x,y,z), BV.rotate(name,x,y,z), BV.scale(name,x,y,z), BV.color(name,hex), BV.show(name,boolean), BV.get(name,axis), BV.play(soundName), BV.stop(soundName), BV.playAnim(rigName,animationName), BV.stopAnim(rigName), BV.px(), BV.py(), BV.pz(), BV.tp(x,y,z), BV.jump(power), BV.speed(value), BV.time().',
     'Используй только эти функции и стандартный Lua. Не применяй game:GetService, Instance.new, workspace, script.Parent, RemoteEvent Roblox или Roblox services: они пока не реализованы.',
-    'Если пользователь просит скрипт, объясни кратко, затем обязательно выдай готовый код в одном блоке ' + String.fromCharCode(96,96,96) + 'lua ... ' + String.fromCharCode(96,96,96) + '; код должен быть безопасным и понятным.',
-    'Если пользователь просит GUI, выдай также JSON в блоке ' + String.fromCharCode(96,96,96) + 'json ... ' + String.fromCharCode(96,96,96) + ' по схеме: {"screenGui":"MainUI","elements":[{"type":"Frame|TextButton|TextLabel|TextBox|ImageLabel|ImageButton|ScrollingFrame|UICorner|UIStroke","name":"Panel","parent":"MainUI","x":10,"y":10,"width":80,"height":70,"text":"...","background":"#202b42","color":"#ffffff","textSize":18,"radius":8}]}. Координаты и размеры задаются в процентах 0–100. Для дочерних элементов parent должен быть именем существующего элемента или screenGui.',
-    'Когда выдаёшь Lua-код или GUI JSON в отдельном блоке, VoxelBlox Studio автоматически добавляет его в открытый плейс: Lua — в ServerScriptService, GUI — в StarterGui, объекты — в Workspace. Не говори пользователю нажимать отдельную кнопку добавления. Скрипты только добавляются в проект и никогда не запускаются автоматически; напомни сохранить плейс.',
+    'Когда пользователь просит создать, написать или исправить игровую механику, обязательно выдай полный рабочий Lua-код в отдельном блоке ```lua ... ```. Не ограничивайся объяснением, планом или псевдокодом. Не пропускай важные части, не используй заглушки TODO и не придумывай API.',
+    'Когда пользователь просит GUI, меню, окно, магазин или любой интерфейс, обязательно выдай отдельный валидный JSON-блок ```json ... ``` по схеме {"screenGui":"MainUI","elements":[{"type":"Frame","name":"Panel","parent":"MainUI","x":10,"y":10,"width":80,"height":70,"text":"","background":"#202b42","color":"#ffffff","textSize":18,"radius":8}]}. Поддерживаемые type: Frame, TextButton, TextLabel, TextBox, ImageLabel, ImageButton, ScrollingFrame, UICorner, UIStroke, UIListLayout, UIGridLayout. x/y/width/height — проценты 0–100. У каждого элемента уникальное name; parent — MainUI или name уже объявленного элемента. Весь блок должен быть строгим JSON без комментариев и текста внутри блока.',
+    'Если запрос включает и интерфейс, и его поведение (например магазин, меню с кнопками, инвентарь или окно настроек), выдай оба блока: сначала полный Lua, затем полный GUI JSON. Для простого запроса на GUI выдай JSON; для запроса на механику — Lua. VoxelBlox Studio автоматически импортирует эти блоки в открытый плейс: Lua в ServerScriptService, GUI в StarterGui, объекты в Workspace. Скрипты не запускаются автоматически; напомни проверить и сохранить плейс.',
     'При запросе обычного объяснения не добавляй ненужный код. Уточняй, если требований недостаточно.'
   ].join('\n');
   const input = history.concat([{
@@ -1576,14 +1576,14 @@ H['studio.ai'] = async (ws, m) => {
       response = await fetch(baseUrl + '/chat/completions', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ model, messages: [{ role: 'system', content: instructions }, ...input], max_tokens: 1800 }),
+        body: JSON.stringify({ model, messages: [{ role: 'system', content: instructions }, ...input], max_tokens: 6000, temperature: 0.2 }),
         signal: AbortSignal.timeout(90000)
       });
     } else {
       response = await fetch(baseUrl + '/responses', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, instructions, input, max_output_tokens: 3000 }),
+        body: JSON.stringify({ model, instructions, input, max_output_tokens: 6000 }),
         signal: AbortSignal.timeout(45000)
       });
     }
