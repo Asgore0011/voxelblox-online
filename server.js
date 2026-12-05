@@ -1564,7 +1564,7 @@ H['studio.ai'] = async (ws, m) => {
   const model = String(useQwen
     ? (process.env.QWEN_MODEL || 'qwen-plus')
     : useKilo
-      ? (process.env.KILO_FREE_MODEL || 'stepfun/step-3.7-flash:free')
+      ? (process.env.KILO_FREE_MODEL || 'recursive/flint-v1.1:free')
       : (process.env.OPENAI_MODEL || 'gpt-6.2-astra')).trim().slice(0, 80);
   const baseUrl = useQwen
     ? String(process.env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1').trim().replace(/\/+$/, '')
@@ -1580,8 +1580,8 @@ H['studio.ai'] = async (ws, m) => {
       // Kilo allows anonymous requests for models marked free.
       const isFreeTier = /:free$/.test(model) || model === 'kilo-auto/free';
       if (apiKey && !isFreeTier) headers.Authorization = 'Bearer ' + apiKey;
-      const fallbackModel = String(process.env.KILO_FREE_FALLBACK_MODEL || 'kilo-auto/free').trim();
-      const candidates = [model, fallbackModel, 'kilo-auto/free']
+      const fallbackModel = String(process.env.KILO_FREE_FALLBACK_MODEL || 'nvidia/nemotron-3.5-super-vl:free').trim();
+      const candidates = [model, fallbackModel, 'nvidia/nemotron-3-ultra-550b-a55b:free', 'kilo-auto/free']
         .filter((v, i, a) => v && a.indexOf(v) === i);
       const endpoints = [
         'https://ai-gateway.kilo.ai/api/v1',
