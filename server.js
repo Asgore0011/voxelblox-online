@@ -865,6 +865,7 @@ function sendDonationOAuthPage(response, title, message, status = 200) {
   response.end(page.body);
 }
 function handleDonationConnectPost(request, response) {
+  log('DonationAlerts OAuth: получен POST /donationalerts/connect; content-type=' + String(request.headers['content-type'] || 'missing').slice(0, 80));
   if (!DONATIONALERTS_CLIENT_SECRET || !DONATIONALERTS_CLIENT_ID || !DONATIONALERTS_REDIRECT_URI) {
     return sendDonationOAuthPage(response, 'Настройка не завершена', 'Сначала добавь Client Secret в переменные Render.', 503);
   }
@@ -976,7 +977,7 @@ const srv = http.createServer((q, r) => {
     if (u === '/donationalerts/connect') {
       if (q.method === 'POST') { handleDonationConnectPost(q, r); return; }
       if (q.method === 'HEAD') { r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...SEC_HEADERS }); return r.end(); }
-      const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Подключить DonationAlerts</title><body style="font:16px system-ui;background:#111;color:#eee;padding:24px;max-width:560px;margin:32px auto"><h2>Подключить DonationAlerts к VoxelBlox</h2><p>Введи API Key (App Secret) из своего приложения DonationAlerts. Он проверяется сервером и не показывается в ответе.</p><form method="post" action="/donationalerts/connect"><input name="client_secret" type="password" autocomplete="off" required style="box-sizing:border-box;width:100%;padding:14px;margin:12px 0;background:#222;color:#fff;border:1px solid #666;border-radius:8px"><button style="padding:12px 18px;border:0;border-radius:8px;background:#f90;color:#111;font-weight:700">Продолжить в DonationAlerts</button></form></body></html>';
+      const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Подключить DonationAlerts</title><body style="font:16px system-ui;background:#111;color:#eee;padding:24px;max-width:560px;margin:32px auto"><h2>Подключить DonationAlerts к VoxelBlox</h2><p>Введи API Key (App Secret) из своего приложения DonationAlerts. Он проверяется сервером и не показывается в ответе.</p><form method="post" action="/donationalerts/connect" autocomplete="off"><label for="da-secret">API Key (App Secret)</label><input id="da-secret" name="client_secret" type="password" autocomplete="new-password" required style="box-sizing:border-box;width:100%;padding:14px;margin:12px 0;background:#222;color:#fff;border:1px solid #666;border-radius:8px"><button type="submit" style="padding:12px 18px;border:0;border-radius:8px;background:#f90;color:#111;font-weight:700;cursor:pointer">Продолжить в DonationAlerts</button><p style="color:#aaa;font-size:13px">После нажатия страница должна перейти на сайт DonationAlerts. Если этого не произойдёт, сервер покажет ошибку.</p></form></body></html>';
       r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store, max-age=0', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" });
       return r.end(html);
     }
