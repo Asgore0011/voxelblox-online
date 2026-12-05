@@ -1562,7 +1562,7 @@ H['studio.ai'] = async (ws, m) => {
   const model = String(useQwen
     ? (process.env.QWEN_MODEL || 'qwen-plus')
     : useKilo
-      ? (process.env.KILO_FREE_MODEL || 'kilo-auto/free')
+      ? (process.env.KILO_FREE_MODEL || 'stepfun/step-3.7-flash:free')
       : (process.env.OPENAI_MODEL || 'gpt-6.2-astra')).trim().slice(0, 80);
   const baseUrl = useQwen
     ? String(process.env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1').trim().replace(/\/+$/, '')
@@ -1571,45 +1571,44 @@ H['studio.ai'] = async (ws, m) => {
       : 'https://api.openai.com/v1';
   const providerName = useQwen ? 'Qwen' : useKilo ? 'Kilo (бесплатная модель)' : 'OpenAI';
   let response;
+  let actualModel = model;
   try {
     if (useKilo) {
       const headers = { 'Content-Type': 'application/json' };
-      // Kilo allows anonymous access to free models; avoid depending on a stale key.
-      const isFreeTier = model === 'kilo-auto/free' || /:free$/.test(model);
+      // Kilo permits anonymous access to free models.
+      const isFreeTier = /:free$/.test(model) || model === 'kilo-auto/free';
       if (apiKey && !isFreeTier) headers.Authorization = 'Bearer ' + apiKey;
-      const kiloUrls = [baseUrl];
-      const kiloAlternates = ['https://ai-gateway.kilo.ai/api/v1', 'https://api.kilo.ai/api/gateway'];
-      for (const alternate of kiloAlternates) if (!kiloUrls.includes(alternate)) kiloUrls.push(alternate);
-      let lastNetworkError = null;
-      for (let index = 0; index < kiloUrls.length; index++) {
-        const endpoint = kiloUrls[index];
+      const fallbackModel = String(process.env.KILO_FREE_FALLBACK_MODEL || 'poolside/laguna-s-2.1:free').trim();
+      const candidates = [model, fallbackModel].filter((v, i, a) => v && a.indexOf(v) === i);
+      let lastNetworkError = '';
+      for (let index = 0; index < candidates.length; index++) {
+        actualModel = candidates[index];
         try {
-          response = await fetch(endpoint + '/chat/completions', {
+          response = await fetch(baseUrl + '/chat/completions', {
             method: 'POST',
             headers,
-            body: JSON.stringify({ model, messages: [{ role: 'system', content: instructions }, ...input], max_tokens: 3600, temperature: 0.2 }),
-            signal: AbortSignal.timeout(index === 0 ? 20000 : 65000)
+            body: JSON.stringify({ model: actualModel, messages: [{ role: 'system', content: instructions }, ...input], max_tokens: 6000, temperature: 0.15 }),
+            signal: AbortSignal.timeout(index === 0 ? 42000 : 42000)
           });
-          if ((response.status === 404 || response.status >= 500) && index < kiloUrls.length - 1) {
-            log('Studio AI: Kilo endpoint returned HTTP ' + response.status + '; trying alternate gateway.');
-            continue;
-          }
-          lastNetworkError = null;
-          break;
         } catch (e) {
-          lastNetworkError = e;
           const causeCode = e && e.cause && e.cause.code ? String(e.cause.code) : '';
-          log('Studio AI: Kilo request failed at endpoint ' + (index + 1) + '/' + kiloUrls.length +
-            ': ' + String(e && e.name || 'Error') + ': ' + String(e && e.message || e).slice(0, 180) +
-            (causeCode ? ' [' + causeCode + ']' : ''));
-          if (index === kiloUrls.length - 1) {
-            throw new Err('Не удалось подключиться к ИИ-шлюзу Kilo: ' +
-              String(e && e.message || 'сетевая ошибка').slice(0, 140) +
-              (causeCode ? ' (' + causeCode + ')' : '') + '. Попробуй ещё раз.');
-          }
+          lastNetworkError = String(e && e.message || e).slice(0, 140) + (causeCode ? ' (' + causeCode + ')' : '');
+          log('Studio AI: Kilo model ' + actualModel + ' network error: ' + lastNetworkError);
+          if (index < candidates.length - 1) continue;
+          throw new Err('Бесплатная модель Kilo не ответила вовремя: ' + lastNetworkError + '. Попробуй повторить запрос позже.');
         }
+        if (response.ok) break;
+        const httpStatus = response.status;
+        let errorMessage = '';
+        try {
+          const errorBody = await response.clone().json();
+          errorMessage = errorBody && errorBody.error && errorBody.error.message ? String(errorBody.error.message).slice(0, 160) : '';
+        } catch { }
+        log('Studio AI: Kilo model ' + actualModel + ' returned HTTP ' + httpStatus + (errorMessage ? ': ' + errorMessage : ''));
+        if (index < candidates.length - 1 && [404, 408, 429, 500, 502, 503, 504].includes(httpStatus)) continue;
+        throw new Err('Kilo (' + actualModel + ') вернул HTTP ' + httpStatus + (errorMessage ? ': ' + errorMessage : '') + '.');
       }
-      if (lastNetworkError && !response) throw new Err('Оба адреса ИИ-шлюза Kilo недоступны. Попробуй ещё раз позже.');
+      if (!response || !response.ok) throw new Err('Не удалось получить ответ ни от одной бесплатной модели Kilo.' + (lastNetworkError ? ' ' + lastNetworkError : ''));
     } else if (useQwen) {
       const headers = { 'Content-Type': 'application/json' };
       if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
@@ -1656,7 +1655,7 @@ H['studio.ai'] = async (ws, m) => {
     }
   }
   if (!output.trim()) throw new Err('ИИ вернул пустой ответ. Попробуй переформулировать запрос.');
-  return { configured: true, provider: useQwen ? 'qwen' : useKilo ? 'kilo' : 'openai', model, text: output.slice(0, 18000) };
+  return { configured: true, provider: useQwen ? 'qwen' : useKilo ? 'kilo' : 'openai', model: actualModel, text: output.slice(0, 18000) };
 };
 
 H['place.get'] = async (ws, m) => {
