@@ -75,7 +75,8 @@ const EGG = { price: 250, pets: [
 const EGG_IDS = new Set(EGG.pets.map(p => p.id)), EGG_W = EGG.pets.reduce((s, p) => s + p.w, 0);
 function rollPet() { let x = crypto.randomInt(EGG_W); for (const p of EGG.pets) { if (x < p.w) return p; x -= p.w } return EGG.pets[0] }
 
-const UKEY = /^u:[a-z0-9]{6,24}$/, OWN_FREE = Object.create(null);   // OWN_FREE: заполняется своими вещами (бесплатно для автора)
+const UKEY = /^u:[a-z0-9]{6,24}$/, OWN_FREE = Object.create(null);
+const CENTER_TYPES = new Set(['friend_request','friend_accepted','game_invite','collab_invite','collab_accepted','announcement','message']);   // OWN_FREE: заполняется своими вещами (бесплатно для автора)
 const canonicalFastFoodKey = key => key === 'u:ffmcd1' ? 'u:ffgrimace1' : key;
 const SHOP_KEYS = new Set(SHOP.filter(i => i[2] > 0).map(i => shopKey(i[0], i[1])));
 
@@ -267,6 +268,15 @@ function normAccount(key, a) {
   if (!a || typeof a !== 'object') return null;
   const nick = typeof a.nick === 'string' && a.nick ? a.nick : key;
   const r = { nick, created: +a.created || Date.now(), coins: Number.isFinite(+a.coins) ? Math.max(0, Math.floor(+a.coins)) : 25, owned: [], eq: {}, pets: Object.create(null), seen: [], adel: a.adel === true, freeBundleClaimed: a.freeBundleClaimed === true };
+  r.notifications = (Array.isArray(a.notifications) ? a.notifications : []).slice(0, 80).map(n => {
+    if (!n || typeof n !== 'object' || !CENTER_TYPES.has(n.type)) return null;
+    const id = typeof n.id === 'string' && /^[a-z0-9_-]{6,48}$/i.test(n.id) ? n.id : '';
+    if (!id) return null;
+    const item = { id, type: n.type, from: clean(String(n.from || ''), 24), title: clean(String(n.title || ''), 80), text: clean(String(n.text || ''), 800), createdAt: Math.max(0, Math.floor(+n.createdAt || 0)), read: n.read === true };
+    if (typeof n.place === 'string' && /^[a-z0-9_-]{1,64}$/i.test(n.place)) item.place = n.place;
+    if (typeof n.placeName === 'string') item.placeName = clean(n.placeName, 80);
+    return item;
+  }).filter(Boolean);
   r.donationOrders = (Array.isArray(a.donationOrders) ? a.donationOrders : []).slice(-20).map(o => {
     if (!o || typeof o !== 'object') return null;
     const pack = DONATION_PACK_BY_COINS.get(Math.floor(+o.coins));
@@ -2029,6 +2039,39 @@ const rm = (arr, x) => { const i = arr.indexOf(x); if (i >= 0) arr.splice(i, 1);
 const nickOf = k => DB.accounts[k] ? DB.accounts[k].nick : k;
 const socketsOf = key => { const r = []; for (const w of wss.clients) if (w.u === key) r.push(w); return r };
 function notify(key, o) { const s = JSON.stringify({ t: 'notif', ...o }); for (const w of socketsOf(key)) send(w, s) }
+function addCenter(key, data) {
+  const account = DB.accounts[key]; if (!account) return null;
+  if (!Array.isArray(account.notifications)) account.notifications = [];
+  const type = CENTER_TYPES.has(data.type) ? data.type : 'message';
+  const from = clean(String(data.from || ''), 24), place = typeof data.place === 'string' && /^[a-z0-9_-]{1,64}$/i.test(data.place) ? data.place : '';
+  if (type === 'friend_request') {
+    const old = account.notifications.find(n => n.type === type && String(n.from || '').toLowerCase() === from.toLowerCase()); if (old) return old;
+  }
+  if (type === 'collab_invite') {
+    const old = account.notifications.find(n => n.type === type && n.place === place); if (old) return old;
+  }
+  const item = { id: 'n' + Date.now().toString(36) + crypto.randomBytes(6).toString('hex'), type, from,
+    title: clean(String(data.title || ''), 80), text: clean(String(data.text || ''), 800), createdAt: Date.now(), read: false };
+  if (place) item.place = place;
+  if (data.placeName) item.placeName = clean(String(data.placeName), 80);
+  account.notifications.unshift(item);
+  if (account.notifications.length > 80) account.notifications.length = 80;
+  dirty('a', key); notify(key, { kind: 'center', id: item.id });
+  return item;
+}
+function removeCenter(key, predicate) {
+  const account = DB.accounts[key]; if (!account || !Array.isArray(account.notifications)) return false;
+  const before = account.notifications.length;
+  account.notifications = account.notifications.filter(n => !predicate(n));
+  if (account.notifications.length !== before) { dirty('a', key); return true }
+  return false;
+}
+function ensureCenterEntries(key) {
+  const account = DB.accounts[key]; if (!account) return;
+  fArr(account);
+  for (const sender of account.inc) if (DB.accounts[sender]) addCenter(key, { type: 'friend_request', from: nickOf(sender), title: 'Запрос в друзья', text: nickOf(sender) + ' хочет добавить тебя в друзья' });
+  for (const [id, place] of Object.entries(DB.places)) if (place && Array.isArray(place.inv) && place.inv.includes(key)) addCenter(key, { type: 'collab_invite', from: place.owner, title: 'Приглашение в совместную разработку', text: place.owner + ' зовёт тебя делать плейс «' + place.name + '» вместе', place: id, placeName: place.name });
+}
 function targetOf(m, ws) {
   const nick = typeof m.nick === 'string' ? m.nick.trim() : '', key = nick.toLowerCase();
   if (!nick || !Object.hasOwn(DB.accounts, key)) throw new Err('Игрок с таким ником не найден.');
@@ -2055,6 +2098,8 @@ function makeFriends(ka, a, kb, b) {
   if (!a.fr.includes(kb)) a.fr.push(kb);
   if (!b.fr.includes(ka)) b.fr.push(ka);
   dirty('a', ka); dirty('a', kb);
+  removeCenter(ka, n => n.type === 'friend_request' && String(n.from || '').toLowerCase() === String(b.nick || kb).toLowerCase());
+  addCenter(kb, { type: 'friend_accepted', from: a.nick, title: 'Запрос в друзья принят', text: a.nick + ' принял(а) твой запрос в друзья' });
   notify(kb, { kind: 'faccept', from: a.nick });
 }
 H['friend.list'] = async ws => { need(ws); rateUser(ws, 'flist', 2, 8); return flist(ws.u) };
@@ -2068,6 +2113,7 @@ H['friend.add'] = async (ws, m) => {
   if (a.out.length >= MAX_INC) throw new Err('Слишком много неотвеченных запросов.');
   if (t.inc.length >= MAX_INC) throw new Err('У этого игрока слишком много запросов.');
   a.out.push(key); t.inc.push(ws.u); dirty('a', ws.u); dirty('a', key);
+  addCenter(key, { type: 'friend_request', from: a.nick, title: 'Запрос в друзья', text: a.nick + ' хочет добавить тебя в друзья' });
   notify(key, { kind: 'freq', from: a.nick });
   return { state: 'sent', ...flist(ws.u) };
 };
@@ -2076,7 +2122,7 @@ H['friend.respond'] = async (ws, m) => {
   const [key, t] = targetOf(m, ws);
   if (!a.inc.includes(key)) throw new Err('Этого запроса уже нет.');
   if (m.accept === true) { if (a.fr.length >= MAX_FR) throw new Err('У тебя максимум друзей.'); makeFriends(ws.u, a, key, t) }
-  else { rm(a.inc, key); rm(t.out, ws.u); dirty('a', ws.u); dirty('a', key) }
+  else { rm(a.inc, key); rm(t.out, ws.u); dirty('a', ws.u); dirty('a', key); removeCenter(ws.u, n => n.type === 'friend_request' && String(n.from || '').toLowerCase() === String(t.nick || key).toLowerCase()) }
   return flist(ws.u);
 };
 H['friend.remove'] = async (ws, m) => {   // удалить из друзей или отменить свой запрос
@@ -2090,10 +2136,11 @@ H['friend.invite'] = async (ws, m) => {   // позвать друга на св
   const [key] = targetOf(m, ws);
   if (!a.fr.includes(key)) throw new Err('Этого игрока нет в твоих друзьях.');
   if (!take('finv:' + ws.u + ':' + key, 0.1, 2)) throw new Err('Ты уже недавно звал этого друга.');
-  if (!socketsOf(key).length) throw new Err('Друг сейчас не в сети.');
   const mt = ws.room && RMETA.get(ws.room);
   if (!mt || !Object.hasOwn(DB.places, mt.place)) throw new Err('Сначала зайди на сервер.');
-  notify(key, { kind: 'invite', from: a.nick, place: mt.place, pn: DB.places[mt.place].name });
+  const placeName = DB.places[mt.place].name;
+  addCenter(key, { type: 'game_invite', from: a.nick, title: 'Приглашение в игру', text: a.nick + ' зовёт тебя играть в «' + placeName + '»', place: mt.place, placeName });
+  notify(key, { kind: 'invite', from: a.nick, place: mt.place, pn: placeName });
   return 1;
 };
 H['place.collab'] = async (ws, m) => {   // автор зовёт друга делать плейс вместе / убирает соавтора / соавтор уходит сам
@@ -2113,7 +2160,9 @@ H['place.collab'] = async (ws, m) => {   // автор зовёт друга д�
   if (p.col.includes(key)) throw new Err('Он уже соавтор.');
   if (p.col.length + p.inv.length >= MAX_COL) throw new Err('Максимум соавторов: ' + MAX_COL + '.');
   if (!p.inv.includes(key)) p.inv.push(key);
-  dirty('p', id); notify(key, { kind: 'collab', from: a.nick, place: id, pn: p.name });
+  dirty('p', id);
+  addCenter(key, { type: 'collab_invite', from: a.nick, title: 'Приглашение в совместную разработку', text: a.nick + ' зовёт тебя делать плейс «' + p.name + '» вместе', place: id, placeName: p.name });
+  notify(key, { kind: 'collab', from: a.nick, place: id, pn: p.name });
   return { col: p.col.map(nickOf), pend: p.inv.map(nickOf) };
 };
 H['place.collab.respond'] = async (ws, m) => {
@@ -2121,11 +2170,60 @@ H['place.collab.respond'] = async (ws, m) => {
   const id = strId(m.place), p = id && Object.hasOwn(DB.places, id) ? DB.places[id] : null;
   if (!p || !p.inv || !p.inv.includes(ws.u)) throw new Err('Приглашения уже нет.');
   rm(p.inv, ws.u); p.col = p.col || [];
+  removeCenter(ws.u, n => n.type === 'collab_invite' && n.place === id);
   if (m.accept === true) {
     if (p.col.length >= MAX_COL) throw new Err('У плейса уже максимум соавторов.');
-    p.col.push(ws.u); notify(p.owner.toLowerCase(), { kind: 'caccept', from: a.nick, pn: p.name });
+    p.col.push(ws.u);
+    addCenter(p.owner.toLowerCase(), { type: 'collab_accepted', from: a.nick, title: 'Приглашение принято', text: a.nick + ' принял(а) приглашение к совместной разработке «' + p.name + '»', place: id, placeName: p.name });
+    notify(p.owner.toLowerCase(), { kind: 'caccept', from: a.nick, pn: p.name });
   }
   dirty('p', id); placesChanged(); return flist(ws.u);
+};
+
+
+H['notification.list'] = async ws => {
+  need(ws); rateUser(ws, 'nlist', 2, 10); ensureCenterEntries(ws.u);
+  const items = (DB.accounts[ws.u].notifications || []).slice(0, 80);
+  return { items, unread: items.filter(n => !n.read).length };
+};
+H['notification.read'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'nread', 4, 20);
+  const id = typeof m.id === 'string' ? m.id.slice(0, 48) : '';
+  const item = (a.notifications || []).find(n => n.id === id); if (!item) return 0;
+  if (!item.read) { item.read = true; dirty('a', ws.u) }
+  return 1;
+};
+H['notification.readAll'] = async ws => {
+  const a = need(ws); rateUser(ws, 'nreadall', 1, 5);
+  let changed = false; for (const item of a.notifications || []) if (!item.read) { item.read = true; changed = true }
+  if (changed) dirty('a', ws.u);
+  return 1;
+};
+H['notification.dismiss'] = async (ws, m) => {
+  need(ws); rateUser(ws, 'ndismiss', 3, 12);
+  const id = typeof m.id === 'string' ? m.id.slice(0, 48) : '';
+  if (!id) throw new Err('Не выбрано уведомление.');
+  return removeCenter(ws.u, n => n.id === id) ? 1 : 0;
+};
+H['message.send'] = async (ws, m) => {
+  const a = fArr(need(ws)); rateUser(ws, 'msgsend', 0.15, 5);
+  const [key] = targetOf(m, ws);
+  if (!a.fr.includes(key)) throw new Err('Сообщения можно отправлять только друзьям.');
+  const message = clean(String(m.text || ''), 600);
+  if (!message) throw new Err('Напиши сообщение.');
+  addCenter(key, { type: 'message', from: a.nick, title: 'Сообщение от ' + a.nick, text: message });
+  return 1;
+};
+H['admin.notify.broadcast'] = async (ws, m) => {
+  adm(ws); rateUser(ws, 'notifybroadcast', 0.02, 2);
+  const title = clean(String(m.title || ''), 80), body = clean(String(m.text || ''), 800);
+  if (!title || !body) throw new Err('Нужны заголовок и текст объявления.');
+  let delivered = 0;
+  for (const key of Object.keys(DB.accounts)) {
+    if (addCenter(key, { type: 'announcement', from: 'VoxelBlox', title, text: body })) delivered++;
+  }
+  log('Объявление администратора ' + DB.accounts[ws.u].nick + ': ' + title + ' (аккаунтов: ' + delivered + ')');
+  return { delivered };
 };
 
 // ===================== соединения =====================
