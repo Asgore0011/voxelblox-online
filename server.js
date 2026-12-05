@@ -1572,7 +1572,43 @@ H['studio.ai'] = async (ws, m) => {
   const providerName = useQwen ? 'Qwen' : useKilo ? 'Kilo (бесплатная модель)' : 'OpenAI';
   let response;
   try {
-    if (useQwen || useKilo) {
+    if (useKilo) {
+      const headers = { 'Content-Type': 'application/json' };
+      if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
+      const kiloUrls = [baseUrl];
+      const kiloAlternate = 'https://api.kilo.ai/api/gateway';
+      if (!kiloUrls.includes(kiloAlternate)) kiloUrls.push(kiloAlternate);
+      let lastNetworkError = null;
+      for (let index = 0; index < kiloUrls.length; index++) {
+        const endpoint = kiloUrls[index];
+        try {
+          response = await fetch(endpoint + '/chat/completions', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ model, messages: [{ role: 'system', content: instructions }, ...input], max_tokens: 6000, temperature: 0.2 }),
+            signal: AbortSignal.timeout(index === 0 ? 20000 : 65000)
+          });
+          if ((response.status === 404 || response.status >= 500) && index < kiloUrls.length - 1) {
+            log('Studio AI: Kilo endpoint returned HTTP ' + response.status + '; trying alternate gateway.');
+            continue;
+          }
+          lastNetworkError = null;
+          break;
+        } catch (e) {
+          lastNetworkError = e;
+          const causeCode = e && e.cause && e.cause.code ? String(e.cause.code) : '';
+          log('Studio AI: Kilo request failed at endpoint ' + (index + 1) + '/' + kiloUrls.length +
+            ': ' + String(e && e.name || 'Error') + ': ' + String(e && e.message || e).slice(0, 180) +
+            (causeCode ? ' [' + causeCode + ']' : ''));
+          if (index === kiloUrls.length - 1) {
+            throw new Err('Не удалось подключиться к ИИ-шлюзу Kilo: ' +
+              String(e && e.message || 'сетевая ошибка').slice(0, 140) +
+              (causeCode ? ' (' + causeCode + ')' : '') + '. Попробуй ещё раз.');
+          }
+        }
+      }
+      if (lastNetworkError && !response) throw new Err('Оба адреса ИИ-шлюза Kilo недоступны. Попробуй ещё раз позже.');
+    } else if (useQwen) {
       const headers = { 'Content-Type': 'application/json' };
       if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
       response = await fetch(baseUrl + '/chat/completions', {
@@ -1590,7 +1626,11 @@ H['studio.ai'] = async (ws, m) => {
       });
     }
   } catch (e) {
-    throw new Err('Не удалось связаться с ИИ-сервисом. Проверь подключение сервера и повтори попытку.');
+    if (e instanceof Err) throw e;
+    const causeCode = e && e.cause && e.cause.code ? ' (' + String(e.cause.code) + ')' : '';
+    const reason = String(e && e.message || 'неизвестная сетевая ошибка').slice(0, 160);
+    log('Studio AI: provider request failed:', providerName, String(e && e.name || 'Error'), reason, causeCode);
+    throw new Err('Ошибка соединения с ' + providerName + ': ' + reason + causeCode + '. Проверь сеть сервера и повтори запрос.');
   }
   let data;
   try { data = await response.json() } catch { throw new Err('ИИ-сервис вернул некорректный ответ.') }
