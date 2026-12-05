@@ -76,6 +76,7 @@ const EGG_IDS = new Set(EGG.pets.map(p => p.id)), EGG_W = EGG.pets.reduce((s, p)
 function rollPet() { let x = crypto.randomInt(EGG_W); for (const p of EGG.pets) { if (x < p.w) return p; x -= p.w } return EGG.pets[0] }
 
 const UKEY = /^u:[a-z0-9]{6,24}$/, OWN_FREE = Object.create(null);   // OWN_FREE: заполняется своими вещами (бесплатно для автора)
+const canonicalFastFoodKey = key => key === 'u:ffmcd1' ? 'u:ffgrimace1' : key;
 const SHOP_KEYS = new Set(SHOP.filter(i => i[2] > 0).map(i => shopKey(i[0], i[1])));
 
 // DonationAlerts coin packs are fixed on the server; clients cannot choose arbitrary credit amounts.
@@ -288,12 +289,12 @@ function normAccount(key, a) {
   const owned = Array.isArray(a.owned) ? a.owned : [];
   if (a.pets && typeof a.pets === 'object') for (const id of Object.keys(a.pets)) { const c = Math.floor(+a.pets[id]); if (EGG_IDS.has(id) && c > 0) r.pets[id] = Math.min(c, 1e9) }
   if (Array.isArray(a.seen)) r.seen = [...new Set(a.seen.filter(id => EGG_IDS.has(id)))];
-  r.owned = [...new Set(owned.filter(k => SHOP_KEYS.has(k) || UKEY.test(k)))];
+  r.owned = [...new Set(owned.map(canonicalFastFoodKey).filter(k => SHOP_KEYS.has(k) || UKEY.test(k)))];
   const eq = a.eq && typeof a.eq === 'object' ? a.eq : {};
   for (const k of ['sh', 'hat', 'hair', 'acc', 'shirt', 'pants']) {
     const v = eq[k] === undefined ? null : eq[k];
     if (v === null) continue;
-    if (typeof v === 'string' && UKEY.test(v)) { if (k !== 'sh') r.eq[k] = v; continue }   // существование вещи проверяется при показе (presEq)
+    if (typeof v === 'string' && UKEY.test(v)) { const key = canonicalFastFoodKey(v), target = key === 'u:ffgrimace1' ? 'acc' : k; if (target !== 'sh') r.eq[target] = key; continue }   // старый ID Grimace переносится в слот аксессуара
     const it = shopItem(k, v);
     if (it && (it[2] === 0 || r.owned.includes(shopKey(k, v)))) r.eq[k] = v;
   }
@@ -1115,22 +1116,25 @@ const FASTFOOD_BUNDLE = { id: 'fastfood', price: 200, expiresAt: FASTFOOD_EXPIRE
   { id: 'ffpizza1', name: 'Pizza Box - Domino’s', slot: 'hat', model: 'ff_pizza_dominus' },
   { id: 'ffgrimace1', name: 'Grimace Shake', slot: 'acc', model: 'ff_grimace_shake' }
 ] };
-// Retire removed limited accessories completely, including old inventory/equipment references.
-for (const retiredId of ['ffkfc1', 'ffmcd1']) {
-  if (DB.items[retiredId]) { delete DB.items[retiredId]; dirty('i', retiredId); }
-  const retiredKey = 'u:' + retiredId;
-  for (const key of Object.keys(DB.accounts)) {
-    const a = DB.accounts[key]; let changed = false;
-    const hadRetiredItem = (Array.isArray(a.owned) && a.owned.includes(retiredKey)) || (a.eq && (a.eq.hat === retiredKey || a.eq.acc === retiredKey));
-    if (Array.isArray(a.owned)) { const n = a.owned.length; a.owned = a.owned.filter(x => x !== retiredKey); changed ||= a.owned.length !== n; }
-    if (a.eq && (a.eq.hat === retiredKey || a.eq.acc === retiredKey)) {
-      if (a.eq.hat === retiredKey) delete a.eq.hat;
-      if (a.eq.acc === retiredKey) delete a.eq.acc;
-      changed = true;
-    }
-    if (retiredId === 'ffmcd1' && hadRetiredItem && a.freeBundleClaimed === true) { a.freeBundleClaimed = false; changed = true; }
-    if (changed) dirty('a', key);
+// Retire the removed KFC item. The former Grimace ID is migrated, not revoked.
+if (DB.items.ffkfc1) { delete DB.items.ffkfc1; dirty('i', 'ffkfc1'); }
+if (DB.items.ffmcd1) { delete DB.items.ffmcd1; dirty('i', 'ffmcd1'); }
+for (const key of Object.keys(DB.accounts)) {
+  const a = DB.accounts[key]; let changed = false;
+  const oldGrimaceKey = 'u:ffmcd1', grimaceKey = 'u:ffgrimace1';
+  if (Array.isArray(a.owned) && a.owned.includes(oldGrimaceKey)) {
+    a.owned = [...new Set(a.owned.map(x => x === oldGrimaceKey ? grimaceKey : x))]; changed = true;
   }
+  if (a.eq && (a.eq.hat === oldGrimaceKey || a.eq.acc === oldGrimaceKey)) {
+    if (a.eq.hat === oldGrimaceKey) delete a.eq.hat;
+    a.eq.acc = grimaceKey; changed = true;
+  }
+  // A paid bundle always granted the pizza item as well. Restore the renamed Grimace entitlement
+  // for old paid-bundle accounts whose former ffmcd1 key was removed by the previous migration.
+  if (Array.isArray(a.owned) && a.owned.includes('u:ffpizza1') && a.freeBundleClaimed !== true && !a.owned.includes(grimaceKey)) {
+    a.owned.push(grimaceKey); changed = true;
+  }
+  if (changed) dirty('a', key);
 }
 for (const item of FASTFOOD_BUNDLE.items) {
   const raw = { name: item.name, slot: item.slot, owner: 'VoxelBlox', price: 0, created: 1795896000000, sales: 0, rep: [], parts: [[0, 0.5, 0, 0.1, 0.1, 0.1, '#ffffff']], model: item.model, limited: true, bundleId: FASTFOOD_BUNDLE.id };
@@ -1143,6 +1147,7 @@ for (const item of FASTFOOD_BUNDLE.items) {
 }
 function ensureFastFoodItem(item) { let it = DB.items[item.id]; if (it && it.bundleId === FASTFOOD_BUNDLE.id && it.model === item.model) return it; const raw = { name: item.name, slot: item.slot, owner: 'VoxelBlox', price: 0, created: Date.now(), sales: 0, rep: [], parts: [[0, .5, 0, .1, .1, .1, '#ffffff']], model: item.model, limited: true, bundleId: FASTFOOD_BUNDLE.id }; const restored = normItem(item.id, raw); if (!restored) throw new Err('Предмет набора временно недоступен. Монеты не списаны.'); DB.items[item.id] = restored; dirty('i', item.id); return restored; }
 const FASTFOOD_ITEM_IDS = new Set(FASTFOOD_BUNDLE.items.map(x => x.id));
+const fastFoodOwns = (a, id) => Array.isArray(a && a.owned) && (a.owned.includes('u:' + id) || (id === 'ffgrimace1' && a.owned.includes('u:ffmcd1')));
 const itemUsable = (a, k, key) => { const id = key.slice(2), it = Object.hasOwn(DB.items, id) ? DB.items[id] : null; return it && itemVisible(it) && (k === it.slot) && (it.bundleId ? a.owned.includes(key) : (it.owner.toLowerCase() === a.nick.toLowerCase() || it.price === 0 || a.owned.includes(key))) ? it : null };
 
 H['item.create'] = async (ws, m) => {
@@ -1381,14 +1386,13 @@ H['bundle.info'] = async (ws) => {
   const expired = Date.now() >= FASTFOOD_EXPIRES_AT;
   return { id: FASTFOOD_BUNDLE.id, price: FASTFOOD_BUNDLE.price, expiresAt: FASTFOOD_EXPIRES_AT, expired, available: !expired,
     items: FASTFOOD_BUNDLE.items.filter(x => !expired || a.owned.includes('u:' + x.id)).map(x => itemPub(x.id, ensureFastFoodItem(x))),
-    owned: FASTFOOD_BUNDLE.items.filter(x => a.owned.includes('u:' + x.id)).map(x => x.id),
+    owned: FASTFOOD_BUNDLE.items.filter(x => fastFoodOwns(a, x.id)).map(x => x.id),
     freeBundleClaimed: a.freeBundleClaimed === true, serverNow: Date.now() };
 };
 H['bundle.buy'] = async (ws) => {
   const a = need(ws); rateUser(ws, 'bbuy', 0.2, 3);
   if (Date.now() >= FASTFOOD_EXPIRES_AT) throw new Err('Срок LIMITED-набора закончился. Новые покупки больше недоступны.');
-  const keys = FASTFOOD_BUNDLE.items.map(x => 'u:' + x.id);
-  const missing = keys.filter(k => !a.owned.includes(k));
+  const missing = FASTFOOD_BUNDLE.items.filter(x => !fastFoodOwns(a, x.id)).map(x => 'u:' + x.id);
   if (!missing.length) return pub(a);
   // Rebuild/validate every official item before charging the player.
   for (const item of FASTFOOD_BUNDLE.items) ensureFastFoodItem(item);
@@ -1451,8 +1455,19 @@ H.shop = async (ws, m) => {
   }
   if (!['sh', 'hat', 'hair', 'acc', 'shirt', 'pants'].includes(k)) throw new Err('Неизвестный товар.');
   if (val === null) { delete a.eq[k]; dirty('a', ws.u); return pub(a) }
-  if (typeof val === 'string' && UKEY.test(val)) {          // вещь, созданная игроком
-    const id = val.slice(2), it = Object.hasOwn(DB.items, id) ? DB.items[id] : null;
+  if (typeof val === 'string' && UKEY.test(val)) {          // официальные вещи и вещи игроков
+    const requestedId = val.slice(2), fastFoodId = requestedId === 'ffmcd1' ? 'ffgrimace1' : requestedId;
+    const fastFoodDef = FASTFOOD_BUNDLE.items.find(x => x.id === fastFoodId);
+    if (fastFoodDef) {
+      ensureFastFoodItem(fastFoodDef);
+      const canonicalKey = 'u:' + fastFoodId;
+      if (k !== fastFoodDef.slot) throw new Err('Вещь не найдена.');
+      if (!fastFoodOwns(a, fastFoodId)) throw new Err('Сначала получи эту вещь через Fast Food Bundle.');
+      a.owned = [...new Set([...(Array.isArray(a.owned) ? a.owned : []), canonicalKey])];
+      if (k === 'hat') delete a.eq.acc; else if (k === 'acc') delete a.eq.hat;
+      a.eq[k] = canonicalKey; dirty('a', ws.u); return pub(a);
+    }
+    const id = requestedId, it = Object.hasOwn(DB.items, id) ? DB.items[id] : null;
     if (!it || !itemVisible(it) || it.slot !== k) throw new Err('Вещь не найдена.');
     if (it.bundleId && !a.owned.includes(val)) throw new Err('Сначала получи эту вещь через Fast Food Bundle.');
     const own = it.owner.toLowerCase() === ws.u;
