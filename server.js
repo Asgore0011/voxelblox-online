@@ -92,7 +92,15 @@ const DONATION_PACKS = Object.freeze([
   { coins: 10000, rub: 7490, tier: 'large', gamepassVoucher: true }
 ]);
 const DONATION_PACK_BY_COINS = new Map(DONATION_PACKS.map(p => [p.coins, p]));
-const DONATIONALERTS_ACCESS_TOKEN = String(process.env.DONATIONALERTS_ACCESS_TOKEN || '').trim();
+let DONATIONALERTS_ACCESS_TOKEN = String(process.env.DONATIONALERTS_ACCESS_TOKEN || '').trim();
+const DONATIONALERTS_CLIENT_ID = String(process.env.DONATIONALERTS_CLIENT_ID || '23859').trim();
+const DONATIONALERTS_CLIENT_SECRET = String(process.env.DONATIONALERTS_CLIENT_SECRET || '').trim();
+const DONATIONALERTS_REDIRECT_URI = String(process.env.DONATIONALERTS_REDIRECT_URI || 'https://voxelblox-online.onrender.com/donationalerts/callback').trim();
+const DONATIONALERTS_SCOPE = 'oauth-donation-index';
+let DONATIONALERTS_REFRESH_TOKEN = '';
+let DONATIONALERTS_TOKEN_EXPIRES_AT = 0;
+let donationRefreshPromise = null;
+const donationOAuthStates = new Map();
 const DONATE_URL = 'https://www.donationalerts.com/r/asgore0011';
 const DONATION_ORDER_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -748,13 +756,231 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const SEC_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
   'Content-Security-Policy': "frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'", 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' };
 let donationHealthCheckAt = 0;
+
+// ===================== DonationAlerts OAuth token storage =====================
+// Tokens are encrypted before being written to Turso. The key is derived from the
+// private OAuth app secret, which must exist only in Render environment variables.
+function donationTokenEncryptionKey() {
+  if (!DONATIONALERTS_CLIENT_SECRET) throw new Error('DONATIONALERTS_CLIENT_SECRET не настроен.');
+  return crypto.createHash('sha256')
+    .update('VoxelBlox DonationAlerts token storage v1\\0')
+    .update(DONATIONALERTS_CLIENT_SECRET)
+    .digest();
+}
+function encryptDonationTokens(value) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', donationTokenEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()]);
+  return { version: 1, iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: encrypted.toString('base64') };
+}
+function decryptDonationTokens(box) {
+  if (!box || box.version !== 1) throw new Error('Неизвестный формат сохранённой OAuth-сессии.');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', donationTokenEncryptionKey(), Buffer.from(box.iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(box.tag, 'base64'));
+  const raw = Buffer.concat([decipher.update(Buffer.from(box.data, 'base64')), decipher.final()]).toString('utf8');
+  return JSON.parse(raw);
+}
+async function saveDonationAuth() {
+  if (!TURSO_ENABLED || !tursoReady) throw new Error('Для безопасного сохранения OAuth-токенов требуется подключённая база Turso.');
+  const saved = encryptDonationTokens({
+    accessToken: DONATIONALERTS_ACCESS_TOKEN,
+    refreshToken: DONATIONALERTS_REFRESH_TOKEN,
+    expiresAt: DONATIONALERTS_TOKEN_EXPIRES_AT
+  });
+  await tursoExecute(
+    'INSERT INTO voxelblox_records(collection, record_key, data) VALUES (?, ?, ?) ON CONFLICT(collection, record_key) DO UPDATE SET data = excluded.data, updated_at = CURRENT_TIMESTAMP',
+    ['system', 'donationalerts-oauth', JSON.stringify(saved)], false
+  );
+}
+async function loadDonationAuth() {
+  if (!TURSO_ENABLED || !tursoReady || !DONATIONALERTS_CLIENT_SECRET) return;
+  const result = await tursoExecute(
+    'SELECT data FROM voxelblox_records WHERE collection = ? AND record_key = ?',
+    ['system', 'donationalerts-oauth'], true
+  );
+  if (!result.rows || !result.rows.length) return;
+  try {
+    const box = JSON.parse(String(hranaValue(result.rows[0][0]) || ''));
+    const saved = decryptDonationTokens(box);
+    if (typeof saved.accessToken !== 'string' || !saved.accessToken) throw new Error('В записи нет access token.');
+    DONATIONALERTS_ACCESS_TOKEN = saved.accessToken;
+    DONATIONALERTS_REFRESH_TOKEN = typeof saved.refreshToken === 'string' ? saved.refreshToken : '';
+    DONATIONALERTS_TOKEN_EXPIRES_AT = Number(saved.expiresAt) || 0;
+    log('DonationAlerts: сохранённая OAuth-сессия загружена из зашифрованного хранилища.');
+  } catch (e) {
+    log('DonationAlerts: не удалось расшифровать OAuth-сессию. Проверь, не менялся ли App Secret.');
+  }
+}
+async function refreshDonationAlertsAccessToken() {
+  if (!DONATIONALERTS_REFRESH_TOKEN) return DONATIONALERTS_ACCESS_TOKEN;
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: DONATIONALERTS_REFRESH_TOKEN,
+    client_id: DONATIONALERTS_CLIENT_ID,
+    client_secret: DONATIONALERTS_CLIENT_SECRET,
+    scope: DONATIONALERTS_SCOPE
+  });
+  const response = await fetch('https://www.donationalerts.com/oauth/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body,
+    signal: AbortSignal.timeout(15000)
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload || typeof payload.access_token !== 'string' || !payload.access_token) {
+    throw new Error('DonationAlerts не смог обновить OAuth-токен (HTTP ' + response.status + ').');
+  }
+  DONATIONALERTS_ACCESS_TOKEN = payload.access_token;
+  if (typeof payload.refresh_token === 'string' && payload.refresh_token) DONATIONALERTS_REFRESH_TOKEN = payload.refresh_token;
+  DONATIONALERTS_TOKEN_EXPIRES_AT = Date.now() + Math.max(60, Number(payload.expires_in) || 0) * 1000;
+  await saveDonationAuth();
+  return DONATIONALERTS_ACCESS_TOKEN;
+}
+async function getDonationAlertsAccessToken() {
+  if (!DONATIONALERTS_ACCESS_TOKEN) return '';
+  if (DONATIONALERTS_REFRESH_TOKEN && DONATIONALERTS_TOKEN_EXPIRES_AT && DONATIONALERTS_TOKEN_EXPIRES_AT <= Date.now() + 120000) {
+    if (!donationRefreshPromise) {
+      donationRefreshPromise = refreshDonationAlertsAccessToken().finally(() => { donationRefreshPromise = null; });
+    }
+    await donationRefreshPromise;
+  }
+  return DONATIONALERTS_ACCESS_TOKEN;
+}
+function donationOAuthPage(title, message, status = 200) {
+  const safeTitle = String(title).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const safeMessage = String(message).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const body = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' +
+    safeTitle + '</title><body style="font:16px system-ui;background:#111;color:#eee;padding:24px;max-width:640px;margin:32px auto"><h2>' +
+    safeTitle + '</h2><p>' + safeMessage + '</p><p>Можно закрыть эту страницу и вернуться в VoxelBlox.</p></body></html>';
+  return { status, body };
+}
+function sendDonationOAuthPage(response, title, message, status = 200) {
+  const page = donationOAuthPage(title, message, status);
+  response.writeHead(page.status, {
+    'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store, max-age=0',
+    'Pragma': 'no-cache', 'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+  });
+  response.end(page.body);
+}
+function handleDonationConnectPost(request, response) {
+  if (!DONATIONALERTS_CLIENT_SECRET || !DONATIONALERTS_CLIENT_ID || !DONATIONALERTS_REDIRECT_URI) {
+    return sendDonationOAuthPage(response, 'Настройка не завершена', 'Сначала добавь Client Secret в переменные Render.', 503);
+  }
+  if (!TURSO_ENABLED || !tursoReady) {
+    return sendDonationOAuthPage(response, 'Хранилище недоступно', 'Нужно подключить Turso, чтобы безопасно сохранить токены.', 503);
+  }
+  if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/x-www-form-urlencoded')) {
+    return sendDonationOAuthPage(response, 'Неверный запрос', 'Открой страницу подключения заново.', 415);
+  }
+  let size = 0, chunks = [], tooLarge = false;
+  request.on('data', chunk => {
+    size += chunk.length;
+    if (size > 4096) { tooLarge = true; chunks = []; }
+    else if (!tooLarge) chunks.push(chunk);
+  });
+  request.on('end', () => {
+    if (response.destroyed) return;
+    if (tooLarge) return sendDonationOAuthPage(response, 'Слишком большой запрос', 'Открой страницу подключения заново.', 413);
+    const supplied = new URLSearchParams(Buffer.concat(chunks).toString('utf8')).get('client_secret') || '';
+    const expectedBuffer = Buffer.from(DONATIONALERTS_CLIENT_SECRET, 'utf8');
+    const suppliedBuffer = Buffer.from(supplied, 'utf8');
+    if (expectedBuffer.length !== suppliedBuffer.length || !crypto.timingSafeEqual(expectedBuffer, suppliedBuffer)) {
+      return sendDonationOAuthPage(response, 'Неверный App Secret', 'Введи API Key из приложения DonationAlerts. Значение не отображается и не сохраняется из формы.', 403);
+    }
+    const now = Date.now();
+    for (const [key, value] of donationOAuthStates) if (!value || value.expiresAt <= now) donationOAuthStates.delete(key);
+    const state = crypto.randomBytes(24).toString('hex');
+    donationOAuthStates.set(state, { expiresAt: now + 10 * 60 * 1000 });
+    const authorize = new URL('https://www.donationalerts.com/oauth/authorize');
+    authorize.searchParams.set('client_id', DONATIONALERTS_CLIENT_ID);
+    authorize.searchParams.set('redirect_uri', DONATIONALERTS_REDIRECT_URI);
+    authorize.searchParams.set('response_type', 'code');
+    authorize.searchParams.set('scope', DONATIONALERTS_SCOPE);
+    authorize.searchParams.set('state', state);
+    response.writeHead(303, {
+      Location: authorize.toString(), 'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY'
+    });
+    response.end();
+  });
+  request.on('error', () => {
+    if (!response.destroyed) sendDonationOAuthPage(response, 'Ошибка запроса', 'Попробуй открыть страницу подключения ещё раз.', 400);
+  });
+}
+async function handleDonationOAuthCallback(request, response) {
+  const params = new URL(String(request.url || '/'), 'https://voxelblox.invalid').searchParams;
+  const state = params.get('state') || '';
+  const savedState = donationOAuthStates.get(state);
+  if (!state || !savedState || savedState.expiresAt <= Date.now()) {
+    if (state) donationOAuthStates.delete(state);
+    return sendDonationOAuthPage(response, 'Ссылка устарела', 'Открой /donationalerts/connect на сервере VoxelBlox и начни авторизацию заново.', 400);
+  }
+  donationOAuthStates.delete(state);
+  if (params.get('error')) return sendDonationOAuthPage(response, 'Доступ не разрешён', 'В DonationAlerts не было выдано разрешение. Можно начать заново.', 400);
+  const code = params.get('code') || '';
+  if (!code || code.length > 2048) return sendDonationOAuthPage(response, 'Не получен код', 'DonationAlerts не вернул код авторизации. Начни подключение заново.', 400);
+  if (!TURSO_ENABLED || !tursoReady || !DONATIONALERTS_CLIENT_SECRET) {
+    return sendDonationOAuthPage(response, 'Настройка не завершена', 'Проверь переменные Render и подключение Turso.', 503);
+  }
+  try {
+    const form = new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: DONATIONALERTS_CLIENT_ID,
+      client_secret: DONATIONALERTS_CLIENT_SECRET,
+      redirect_uri: DONATIONALERTS_REDIRECT_URI,
+      code
+    });
+    const tokenResponse = await fetch('https://www.donationalerts.com/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: form,
+      signal: AbortSignal.timeout(15000)
+    });
+    const tokenData = await tokenResponse.json().catch(() => ({}));
+    if (!tokenResponse.ok || !tokenData || typeof tokenData.access_token !== 'string' || !tokenData.access_token) {
+      log('DonationAlerts OAuth: обмен кода отклонён (HTTP ' + tokenResponse.status + ').');
+      return sendDonationOAuthPage(response, 'Не удалось получить токен', 'DonationAlerts отклонил OAuth-запрос. Проверь App ID, App Secret и точный Redirect URL в приложении.', 502);
+    }
+    const check = await fetch('https://www.donationalerts.com/api/v1/alerts/donations?page=1', {
+      headers: { Authorization: 'Bearer ' + tokenData.access_token, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!check.ok) {
+      log('DonationAlerts OAuth: выданный токен не прошёл проверку API (HTTP ' + check.status + ').');
+      return sendDonationOAuthPage(response, 'Нет доступа к списку донатов', 'Разрешение oauth-donation-index не прошло проверку. Начни авторизацию заново и разреши доступ к донатам.', 502);
+    }
+    DONATIONALERTS_ACCESS_TOKEN = tokenData.access_token;
+    DONATIONALERTS_REFRESH_TOKEN = typeof tokenData.refresh_token === 'string' ? tokenData.refresh_token : '';
+    DONATIONALERTS_TOKEN_EXPIRES_AT = Date.now() + Math.max(60, Number(tokenData.expires_in) || 0) * 1000;
+    await saveDonationAuth();
+    donationAuthWarned = false;
+    log('DonationAlerts: OAuth подключён, токены сохранены в зашифрованном виде.');
+    return sendDonationOAuthPage(response, 'DonationAlerts подключён!', 'Авторизация прошла успешно. VoxelBlox теперь может проверять донаты с разрешением oauth-donation-index.');
+  } catch (e) {
+    log('DonationAlerts OAuth: ошибка подключения:', String(e && e.message || e).slice(0, 160));
+    return sendDonationOAuthPage(response, 'Ошибка подключения', 'Не удалось завершить OAuth-подключение. Проверь настройки Render и попробуй снова.', 502);
+  }
+}
+
 const srv = http.createServer((q, r) => {
   try {
-    if (q.method !== 'GET' && q.method !== 'HEAD') { r.writeHead(405, { Allow: 'GET, HEAD', ...SEC_HEADERS }); return r.end() }
+    const isDonationConnectPost = q.method === 'POST' && String(q.url || '').split('?')[0] === '/donationalerts/connect';
+    if (q.method !== 'GET' && q.method !== 'HEAD' && !isDonationConnectPost) { r.writeHead(405, { Allow: 'GET, HEAD, POST', ...SEC_HEADERS }); return r.end() }
     if (REQUIRE_HTTPS && !isSecure(q) && q.url !== '/healthz') { const h = String(q.headers.host || '').replace(/[^\w.:\-\[\]]/g, ''); r.writeHead(301, { Location: 'https://' + h + q.url.replace(/[\r\n]/g, ''), ...SEC_HEADERS }); return r.end() }
     if (isSecure(q)) SEC_HEADERS['Strict-Transport-Security'] = 'max-age=15552000';
     let u; try { u = decodeURIComponent(String(q.url).split('?')[0].split('#')[0]) } catch { r.writeHead(400, SEC_HEADERS); return r.end('Bad request') }
     if (u.includes('\0')) { r.writeHead(400, SEC_HEADERS); return r.end('Bad request') }
+    if (u === '/donationalerts/connect') {
+      if (q.method === 'POST') { handleDonationConnectPost(q, r); return; }
+      if (q.method === 'HEAD') { r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...SEC_HEADERS }); return r.end(); }
+      const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Подключить DonationAlerts</title><body style="font:16px system-ui;background:#111;color:#eee;padding:24px;max-width:560px;margin:32px auto"><h2>Подключить DonationAlerts к VoxelBlox</h2><p>Введи API Key (App Secret) из своего приложения DonationAlerts. Он проверяется сервером и не показывается в ответе.</p><form method="post" action="/donationalerts/connect"><input name="client_secret" type="password" autocomplete="off" required style="box-sizing:border-box;width:100%;padding:14px;margin:12px 0;background:#222;color:#fff;border:1px solid #666;border-radius:8px"><button style="padding:12px 18px;border:0;border-radius:8px;background:#f90;color:#111;font-weight:700">Продолжить в DonationAlerts</button></form></body></html>';
+      r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store, max-age=0', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" });
+      return r.end(html);
+    }
+    if (u === '/donationalerts/callback') { if (q.method !== 'GET') { r.writeHead(405, { Allow: 'GET', ...SEC_HEADERS }); return r.end(); } void handleDonationOAuthCallback(q, r); return; }
     if (u === '/donation-healthz') {
       if (Date.now() - donationHealthCheckAt < 10000) {
         r.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...SEC_HEADERS });
@@ -2319,10 +2545,11 @@ setInterval(() => {   // убираем «мёртвые» соединения
 
 let donationPollBusy = false, donationAuthWarned = false;
 async function assertDonationAlertsReady() {
-  if (!DONATIONALERTS_ACCESS_TOKEN) throw new Err('Автозачисление не настроено: администратор должен добавить DONATIONALERTS_ACCESS_TOKEN со scope oauth-donation-index.');
+  const accessToken = await getDonationAlertsAccessToken();
+  if (!accessToken) throw new Err('Автозачисление не настроено: подключи DonationAlerts через /donationalerts/connect.');
   try {
     const response = await fetch('https://www.donationalerts.com/api/v1/alerts/donations?page=1', {
-      method: 'GET', headers: { Authorization: 'Bearer ' + DONATIONALERTS_ACCESS_TOKEN, Accept: 'application/json' },
+      method: 'GET', headers: { Authorization: 'Bearer ' + accessToken, Accept: 'application/json' },
       signal: AbortSignal.timeout(10000)
     });
     if (response.status === 401 || response.status === 403) {
@@ -2342,7 +2569,10 @@ async function assertDonationAlertsReady() {
   }
 }
 async function pollDonationAlerts() {
-  if (!DONATIONALERTS_ACCESS_TOKEN || donationPollBusy) return;
+  if (donationPollBusy) return;
+  let accessToken = '';
+  try { accessToken = await getDonationAlertsAccessToken(); } catch (e) { log('DonationAlerts: не удалось обновить токен:', String(e && e.message || e).slice(0, 120)); return; }
+  if (!accessToken) return;
   const now = Date.now();
   const hasPending = Object.values(DB.accounts).some(a => (a.donationOrders || []).some(o => o.status === 'pending' && o.expiresAt > now));
   if (!hasPending) return;
@@ -2351,7 +2581,7 @@ async function pollDonationAlerts() {
     let lastPage = 1;
     for (let page = 1; page <= Math.min(lastPage, 5); page++) {
       const response = await fetch('https://www.donationalerts.com/api/v1/alerts/donations?page=' + page, {
-        method: 'GET', headers: { Authorization: 'Bearer ' + DONATIONALERTS_ACCESS_TOKEN, Accept: 'application/json' },
+        method: 'GET', headers: { Authorization: 'Bearer ' + accessToken, Accept: 'application/json' },
         signal: AbortSignal.timeout(15000)
       });
       if (response.status === 401 || response.status === 403) {
@@ -2430,9 +2660,11 @@ process.on('SIGTERM', () => { void shutdown() });
 
 async function startServer() {
   if (TURSO_ENABLED) await initTursoStore();
+  if (TURSO_ENABLED) await loadDonationAuth();
   normalizeAll();
-  if (DONATIONALERTS_ACCESS_TOKEN) { setInterval(() => { void pollDonationAlerts() }, 30000).unref(); void pollDonationAlerts(); }
-  else log('DonationAlerts: автозачисление выключено — добавь DONATIONALERTS_ACCESS_TOKEN со scope oauth-donation-index.');
+  setInterval(() => { void pollDonationAlerts() }, 30000).unref();
+  if (DONATIONALERTS_ACCESS_TOKEN) void pollDonationAlerts();
+  else log('DonationAlerts: OAuth не подключён — открой /donationalerts/connect после настройки Client Secret в Render.');
   srv.listen(PORT, () => log('VoxelBlox: http://localhost:' + PORT + '  (аккаунтов: ' + Object.keys(DB.accounts).length + ', плейсов: ' + Object.keys(DB.places).length + ')'));
 }
 if (require.main === module) {
