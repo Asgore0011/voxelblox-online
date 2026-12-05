@@ -906,13 +906,17 @@ function handleDonationConnectPost(request, response) {
     authorize.searchParams.set('response_type', 'code');
     authorize.searchParams.set('scope', DONATIONALERTS_SCOPE);
     authorize.searchParams.set('state', state);
-    log('DonationAlerts OAuth: App Secret совпал; отправляю redirect на авторизацию DonationAlerts.');
-    response.writeHead(303, {
-      Location: authorize.toString(), 'Cache-Control': 'no-store',
-      'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
-      'X-Frame-Options': 'DENY'
+    log('DonationAlerts OAuth: App Secret совпал; показываю страницу перехода в DonationAlerts.');
+    const authorizeUrl = authorize.toString();
+    const safeAuthorizeUrl = authorizeUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    const handoffHtml = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Переход в DonationAlerts</title><body style="font:16px system-ui;background:#111;color:#eee;padding:24px;max-width:640px;margin:32px auto"><h2>Почти готово!</h2><p>Нажми кнопку ниже, чтобы открыть DonationAlerts и разрешить доступ к донатам.</p><p><a href="' + safeAuthorizeUrl + '" style="display:inline-block;padding:14px 20px;background:#f90;color:#111;text-decoration:none;font-weight:700;border-radius:9px">Открыть DonationAlerts</a></p><p style="color:#aaa;font-size:13px">Если кнопка не открывается, скопируй ссылку через долгое нажатие и открой её в обычном браузере.</p></body></html>';
+    response.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store, max-age=0',
+      'Pragma': 'no-cache', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
     });
-    response.end();
+    response.end(handoffHtml);
   });
   request.on('error', () => {
     if (!response.destroyed) sendDonationOAuthPage(response, 'Ошибка запроса', 'Попробуй открыть страницу подключения ещё раз.', 400);
