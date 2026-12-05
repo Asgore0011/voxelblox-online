@@ -82,8 +82,14 @@ const SHOP_KEYS = new Set(SHOP.filter(i => i[2] > 0).map(i => shopKey(i[0], i[1]
 
 // DonationAlerts coin packs are fixed on the server; clients cannot choose arbitrary credit amounts.
 const DONATION_PACKS = Object.freeze([
-  { coins: 100, rub: 79 }, { coins: 200, rub: 159 }, { coins: 500, rub: 400 },
-  { coins: 700, rub: 640 }, { coins: 1000, rub: 900 }
+  { coins: 100, rub: 79, tier: 'small' },
+  { coins: 200, rub: 159, tier: 'small' },
+  { coins: 500, rub: 400, tier: 'small' },
+  { coins: 700, rub: 640, tier: 'small' },
+  { coins: 1000, rub: 900, tier: 'small' },
+  { coins: 2000, rub: 1690, tier: 'large' },
+  { coins: 5000, rub: 3990, tier: 'large', gamepassVoucher: true },
+  { coins: 10000, rub: 7490, tier: 'large', gamepassVoucher: true }
 ]);
 const DONATION_PACK_BY_COINS = new Map(DONATION_PACKS.map(p => [p.coins, p]));
 const DONATIONALERTS_ACCESS_TOKEN = String(process.env.DONATIONALERTS_ACCESS_TOKEN || '').trim();
@@ -287,7 +293,29 @@ function normAccount(key, a) {
       expiresAt: Math.max(0, +o.expiresAt || 0), status,
       ...(typeof o.donationId === 'string' ? { donationId: o.donationId.slice(0, 64) } : {}),
       ...(typeof o.paidAt === 'number' ? { paidAt: o.paidAt } : {}),
-      ...(typeof o.donor === 'string' ? { donor: clean(o.donor, 50) } : {}) };
+      ...(typeof o.donor === 'string' ? { donor: clean(o.donor, 50) } : {}),
+      ...(typeof o.bonusPlaceId === 'string' ? { bonusPlaceId: o.bonusPlaceId.slice(0, 64) } : {}),
+      ...(typeof o.bonusPlaceName === 'string' ? { bonusPlaceName: clean(o.bonusPlaceName, 80) } : {}),
+      ...(typeof o.bonusVoucherId === 'string' ? { bonusVoucherId: o.bonusVoucherId.slice(0, 64) } : {}),
+      ...(o.bonusGranted === true ? { bonusGranted: true } : {}) };
+  }).filter(Boolean);
+  r.placePlays = Object.create(null);
+  if (a.placePlays && typeof a.placePlays === 'object') {
+    for (const [id, raw] of Object.entries(a.placePlays).slice(-200)) {
+      if (!/^[a-z0-9_-]{1,64}$/i.test(id)) continue;
+      const count = Math.max(0, Math.min(100000, Math.floor(+(raw && raw.count !== undefined ? raw.count : raw) || 0)));
+      const lastAt = Math.max(0, Math.floor(+(raw && raw.lastAt || 0)));
+      if (count) r.placePlays[id] = { count, lastAt };
+    }
+  }
+  r.gamepassVouchers = (Array.isArray(a.gamepassVouchers) ? a.gamepassVouchers : []).slice(-20).map(v => {
+    if (!v || typeof v !== 'object' || typeof v.id !== 'string') return null;
+    const id = v.id.slice(0, 64);
+    const placeId = typeof v.placeId === 'string' && /^[a-z0-9_-]{1,64}$/i.test(v.placeId) ? v.placeId : '';
+    return { id, placeId, placeName: clean(String(v.placeName || ''), 80),
+      createdAt: Math.max(0, Math.floor(+v.createdAt || 0)),
+      orderCode: typeof v.orderCode === 'string' ? v.orderCode.slice(0, 24) : '',
+      status: v.status === 'active' ? 'active' : 'reserved' };
   }).filter(Boolean);
   const body = a.body && typeof a.body === 'object' ? a.body : {};
   r.body = { rig: body.rig === 'f' ? 'f' : 'm', c: {} };
@@ -1437,10 +1465,12 @@ H['donation.order'] = async (ws, m) => {
   let code;
   do { code = 'VXB-' + crypto.randomBytes(6).toString('hex').toUpperCase(); }
   while (Object.values(DB.accounts).some(acc => (acc.donationOrders || []).some(o => o.code === code)));
+  const favorite = pack.gamepassVoucher ? mostPlayedPlace(a) : null;
   const order = { code, coins: pack.coins, rub: pack.rub, createdAt: now,
-    expiresAt: now + DONATION_ORDER_TTL_MS, status: 'pending' };
+    expiresAt: now + DONATION_ORDER_TTL_MS, status: 'pending',
+    ...(pack.gamepassVoucher ? { bonusPlaceId: favorite ? favorite.id : '', bonusPlaceName: favorite ? favorite.name : '' } : {}) };
   a.donationOrders.push(order); dirty('a', ws.u);
-  return { ...order, automatic: !!DONATIONALERTS_ACCESS_TOKEN && !donationAuthWarned, donateUrl: DONATE_URL };
+  return { ...order, gamepassVoucher: !!pack.gamepassVoucher, automatic: !!DONATIONALERTS_ACCESS_TOKEN && !donationAuthWarned, donateUrl: DONATE_URL };
 };
 
 H['donation.status'] = async ws => {
@@ -1449,9 +1479,15 @@ H['donation.status'] = async ws => {
   let changed = false; const now = Date.now();
   for (const o of a.donationOrders) if (o.status === 'pending' && o.expiresAt > 0 && o.expiresAt <= now) { o.status = 'expired'; changed = true; }
   if (changed) dirty('a', ws.u);
-  return { automatic: !!DONATIONALERTS_ACCESS_TOKEN && !donationAuthWarned, coins: a.coins,
+  const favorite = mostPlayedPlace(a);
+  return { automatic: !!DONATIONALERTS_ACCESS_TOKEN && !donationAuthWarned,
+    nick: a.nick, coins: a.coins,
+    favoritePlace: favorite,
+    gamepassVouchers: (a.gamepassVouchers || []).slice(-20),
     orders: a.donationOrders.slice(-10).map(o => ({ code: o.code, coins: o.coins, rub: o.rub,
-      createdAt: o.createdAt, expiresAt: o.expiresAt, status: o.status })) };
+      createdAt: o.createdAt, expiresAt: o.expiresAt, status: o.status,
+      bonusPlaceId: o.bonusPlaceId || '', bonusPlaceName: o.bonusPlaceName || '',
+      bonusGranted: o.bonusGranted === true, bonusVoucherId: o.bonusVoucherId || '' })) };
 };
 
 H.shop = async (ws, m) => {
@@ -1859,14 +1895,25 @@ H['place.delete'] = async (ws, m) => {
   delete DB.places[id]; dirty('p', id); placesChanged(); return 1;
 };
 
+function mostPlayedPlace(account) {
+  const visits = account && account.placePlays && typeof account.placePlays === 'object' ? account.placePlays : {};
+  return Object.entries(visits).filter(([id, v]) => DB.places[id] && v && +v.count > 0)
+    .sort((a, b) => (+b[1].count - +a[1].count) || (+b[1].lastAt - +a[1].lastAt))
+    .map(([id]) => ({ id, name: DB.places[id].name }))[0] || null;
+}
 H['place.play'] = async (ws, m) => {
-  need(ws); rateUser(ws, 'pplay', 1, 5);
+  const account = need(ws); rateUser(ws, 'pplay', 1, 5);
   const id = strId(m.place), p = id && Object.hasOwn(DB.places, id) ? DB.places[id] : null;
   if (!p) return 0;
-  if (p.owner.toLowerCase() === ws.u) return 0;                 // свои запуски не накручивают рейтинг
   const k = ws.u + '|' + id, last = playSeen.get(k) || 0;
-  if (Date.now() - last < 36e5) return 0;                       // один запуск от игрока в час
-  playSeen.set(k, Date.now()); p.plays++; dirty('p', id); placesChanged(); return 1;
+  if (Date.now() - last < 36e5) return 0;                       // считаем не чаще раза в час
+  playSeen.set(k, Date.now());
+  account.placePlays = account.placePlays && typeof account.placePlays === 'object' ? account.placePlays : Object.create(null);
+  const prev = account.placePlays[id] || { count: 0, lastAt: 0 };
+  account.placePlays[id] = { count: Math.min(100000, (+prev.count || 0) + 1), lastAt: Date.now() };
+  dirty('a', ws.u);
+  if (p.owner.toLowerCase() === ws.u) return 1;                 // свои запуски учитываются для персонального бонуса
+  p.plays++; dirty('p', id); placesChanged(); return 1;
 };
 
 H['place.details'] = async (ws, m) => {
@@ -2337,6 +2384,21 @@ async function pollDonationAlerts() {
         account.coins = Math.min(1000000000, Math.max(0, Math.floor(+account.coins || 0)) + order.coins);
         order.status = 'paid'; order.donationId = donationId; order.paidAt = Date.now();
         order.donor = clean(String(donation.username || ''), 50);
+        const paidPack = DONATION_PACK_BY_COINS.get(order.coins);
+        if (paidPack && paidPack.gamepassVoucher && !order.bonusGranted) {
+          const placeId = Object.hasOwn(DB.places, order.bonusPlaceId || '') ? order.bonusPlaceId : '';
+          const placeName = placeId ? DB.places[placeId].name : (order.bonusPlaceName || '');
+          account.gamepassVouchers = Array.isArray(account.gamepassVouchers) ? account.gamepassVouchers : [];
+          const voucherId = 'vpass-' + crypto.randomBytes(8).toString('hex');
+          account.gamepassVouchers.push({ id: voucherId, placeId, placeName, createdAt: Date.now(), orderCode: order.code, status: 'reserved' });
+          if (account.gamepassVouchers.length > 20) account.gamepassVouchers.splice(0, account.gamepassVouchers.length - 20);
+          order.bonusGranted = true; order.bonusVoucherId = voucherId;
+          if (!placeId) {
+            const favoriteNow = mostPlayedPlace(account);
+            if (favoriteNow) { const voucher = account.gamepassVouchers.find(v => v.id === voucherId); voucher.placeId = favoriteNow.id; voucher.placeName = favoriteNow.name; order.bonusPlaceId = favoriteNow.id; order.bonusPlaceName = favoriteNow.name; }
+          }
+          log('Vobux: выдан VIP gamepass voucher аккаунту ' + account.nick + (order.bonusPlaceName ? ' для плейса ' + order.bonusPlaceName : ' без назначения плейса') + '.');
+        }
         dirty('a', accountKey);
         log('DonationAlerts: зачислено ' + order.coins + ' монет аккаунту ' + account.nick + ' (заказ ' + order.code + ').');
       }
