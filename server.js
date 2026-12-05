@@ -1533,9 +1533,15 @@ H['studio.ai'] = async (ws, m) => {
       explorer: (Array.isArray(c.explorer) ? c.explorer : []).slice(0, 60).map(x => ({
         name: clean(x.name, 40), className: clean(x.className, 30), parent: clean(x.parent, 40)
       })),
-      scripts: (Array.isArray(c.scripts) ? c.scripts : []).slice(0, 8).map(x => ({
-        name: clean(x.name, 60), className: clean(x.className, 30), parent: clean(x.parent, 40),
-        code: typeof x.code === 'string' ? x.code.slice(0, 1200) : ''
+      selectedScript: c.selectedScript && typeof c.selectedScript === 'object' ? {
+        name: clean(c.selectedScript.name, 60), className: clean(c.selectedScript.className, 30),
+        parent: clean(c.selectedScript.parent, 60),
+        code: typeof c.selectedScript.code === 'string' ? c.selectedScript.code.slice(0, 6500) : ''
+      } : null,
+      scripts: (Array.isArray(c.scripts) ? c.scripts : []).slice(0, 20).map(x => ({
+        name: clean(x.name, 60), className: clean(x.className, 30), parent: clean(x.parent, 60),
+        selected: x.selected === true,
+        code: typeof x.code === 'string' ? x.code.slice(0, x.selected === true ? 5000 : 400) : ''
       })),
       selected: c.selected && typeof c.selected === 'object' ? {
         name: clean(c.selected.name, 40), className: clean(c.selected.className, 30)
@@ -1555,11 +1561,17 @@ H['studio.ai'] = async (ws, m) => {
     'Когда пользователь просит создать, написать или исправить игровую механику, обязательно выдай полный рабочий Lua-код в отдельном блоке ```lua ... ```. Не ограничивайся объяснением, планом или псевдокодом. Не пропускай важные части, не используй заглушки TODO и не придумывай API.',
     'Когда пользователь просит GUI, меню, окно, магазин или любой интерфейс, обязательно выдай отдельный валидный JSON-блок ```json ... ``` по схеме {"screenGui":"MainUI","elements":[{"type":"Frame","name":"Panel","parent":"MainUI","x":10,"y":10,"width":80,"height":70,"text":"","background":"#202b42","color":"#ffffff","textSize":18,"radius":8}]}. Поддерживаемые type: Frame, TextButton, TextLabel, TextBox, ImageLabel, ImageButton, ScrollingFrame, UICorner, UIStroke, UIListLayout, UIGridLayout. x/y/width/height — проценты 0–100. У каждого элемента уникальное name; parent — MainUI или name уже объявленного элемента. Весь блок должен быть строгим JSON без комментариев и текста внутри блока.',
     'Если запрос включает и интерфейс, и его поведение (например магазин, меню с кнопками, инвентарь или окно настроек), выдай оба блока: сначала полный Lua, затем полный GUI JSON. Все имена кнопок в Lua должны точно совпадать с name в JSON, а каждый TextButton/ImageButton с действием должен иметь BV:onGuiButton. Для простого запроса на GUI выдай JSON; для запроса на механику — Lua. VoxelBlox Studio автоматически импортирует эти блоки в открытый плейс: Lua в ServerScriptService, GUI в StarterGui, объекты в Workspace. Скрипты не запускаются автоматически: пользователь проверяет их кнопкой Play/Test и сохраняет плейс.',
+    'РАБОТА СУЩЕСТВУЮЩИМИ СКРИПТАМИ: всегда изучай selectedScript и scripts из контекста. Если пользователь просит обновить, исправить, изменить, доработать или переписать существующий скрипт, НЕ создавай новый Script. Верни полный новый текст именно этого скрипта, чтобы клиент заменил содержимое существующего файла на месте. Сохрани текущие функции, механику и совместимость с остальным проектом, кроме частей, которые пользователь просит изменить.',
+    'ФОРМАТ ОБНОВЛЕНИЯ ОБЯЗАТЕЛЕН: первая строка Lua-блока должна быть комментарием вида -- @voxelblox: update "ТОЧНОЕ_ИМЯ_СУЩЕСТВУЮЩЕГО_СКРИПТА". Имя должно в точности совпадать с name из selectedScript или scripts. Затем выдай ПОЛНЫЙ код файла, не diff и не фрагмент. Не создавай новый скрипт с суффиксом 2/3 и не меняй имя, тип или родительскую папку целевого скрипта.',
+    'Если пользователь просит создать новый скрипт, первой строкой Lua-блока укажи -- @voxelblox: create "ПОНЯТНОЕ_УНИКАЛЬНОЕ_ИМЯ". Перед созданием проверь список scripts и не повторяй уже существующий скрипт с той же механикой или тем же содержимым. Один логический скрипт — один Lua-блок. Не выдавай несколько копий одного и того же файла.',
+    'Если пользователь просит изменить конкретный скрипт по имени, ищи его точное имя в контексте. Если пользователь просит изменить выбранный скрипт, используй selectedScript. Если нужного скрипта нет в контексте или выбранный скрипт не указан, не подменяй обновление созданием нового файла: коротко попроси выбрать скрипт в Explorer или сообщи, что скрипт не найден.',
+    'Если запрос одновременно требует обновить существующий скрипт и добавить новый компонент, обнови существующий скрипт с маркером update, а новый создай отдельным блоком с маркером create только когда он действительно нужен. Не дублируй обработчики, GUI, подключения событий или переменные, которые уже есть.',
+    'Для JSON GUI используй существующие ScreenGui и элементы по их точным именам из Explorer; повторное создание того же меню должно быть идемпотентным. Не создавай второй ScreenGui или повторяющиеся кнопки, если можно обновить существующие.',
     'При запросе обычного объяснения не добавляй ненужный код. Уточняй, если требований недостаточно.'
   ].join('\n');
   const input = history.concat([{
     role: 'user',
-    content: message + (context ? '\n\nТекущий контекст проекта VoxelBlox (JSON):\n' + context.slice(0, 4500) : '')
+    content: message + (context ? '\n\nТекущий контекст проекта VoxelBlox (JSON):\n' + context.slice(0, 12000) : '')
   }]);
   const model = String(useQwen
     ? (process.env.QWEN_MODEL || 'qwen-plus')
