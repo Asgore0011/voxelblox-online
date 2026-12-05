@@ -1567,17 +1567,19 @@ H['studio.ai'] = async (ws, m) => {
   const baseUrl = useQwen
     ? String(process.env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1').trim().replace(/\/+$/, '')
     : useKilo
-      ? String(process.env.KILO_BASE_URL || 'https://ai-gateway.kilo.ai/api/v1').trim().replace(/\/+$/, '')
+      ? String(process.env.KILO_BASE_URL || 'https://api.kilo.ai/api/gateway').trim().replace(/\/+$/, '')
       : 'https://api.openai.com/v1';
   const providerName = useQwen ? 'Qwen' : useKilo ? 'Kilo (бесплатная модель)' : 'OpenAI';
   let response;
   try {
     if (useKilo) {
       const headers = { 'Content-Type': 'application/json' };
-      if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
+      // Kilo allows anonymous access to free models; avoid depending on a stale key.
+      const isFreeTier = model === 'kilo-auto/free' || /:free$/.test(model);
+      if (apiKey && !isFreeTier) headers.Authorization = 'Bearer ' + apiKey;
       const kiloUrls = [baseUrl];
-      const kiloAlternate = 'https://api.kilo.ai/api/gateway';
-      if (!kiloUrls.includes(kiloAlternate)) kiloUrls.push(kiloAlternate);
+      const kiloAlternates = ['https://ai-gateway.kilo.ai/api/v1', 'https://api.kilo.ai/api/gateway'];
+      for (const alternate of kiloAlternates) if (!kiloUrls.includes(alternate)) kiloUrls.push(alternate);
       let lastNetworkError = null;
       for (let index = 0; index < kiloUrls.length; index++) {
         const endpoint = kiloUrls[index];
@@ -1585,7 +1587,7 @@ H['studio.ai'] = async (ws, m) => {
           response = await fetch(endpoint + '/chat/completions', {
             method: 'POST',
             headers,
-            body: JSON.stringify({ model, messages: [{ role: 'system', content: instructions }, ...input], max_tokens: 6000, temperature: 0.2 }),
+            body: JSON.stringify({ model, messages: [{ role: 'system', content: instructions }, ...input], max_tokens: 3600, temperature: 0.2 }),
             signal: AbortSignal.timeout(index === 0 ? 20000 : 65000)
           });
           if ((response.status === 404 || response.status >= 500) && index < kiloUrls.length - 1) {
