@@ -1693,7 +1693,14 @@ H['bundle.free'] = async (ws, m) => {
 
 H['donation.order'] = async (ws, m) => {
   const a = need(ws); rateUser(ws, 'donord', 0.1, 4);
-  await assertDonationAlertsReady();
+  log('DonationAlerts: donation.order запрос; coins=' + String(m && m.coins || 'missing') + '; token_present=' + !!DONATIONALERTS_ACCESS_TOKEN);
+  try {
+    await assertDonationAlertsReady();
+    log('DonationAlerts: donation.order проверка OAuth прошла.');
+  } catch (e) {
+    log('DonationAlerts: donation.order заблокирован; ' + String(e && e.message || 'ошибка').slice(0, 120));
+    throw e;
+  }
   const coins = Math.floor(Number(m.coins));
   const pack = DONATION_PACK_BY_COINS.get(coins);
   if (!pack) throw new Err('Выбери один из доступных пакетов монет.');
@@ -1713,6 +1720,7 @@ H['donation.order'] = async (ws, m) => {
 
 H['donation.status'] = async ws => {
   const a = need(ws); rateUser(ws, 'donsta', 0.5, 8);
+  log('DonationAlerts: donation.status запрос; token_present=' + !!DONATIONALERTS_ACCESS_TOKEN + '; auth_warned=' + donationAuthWarned + '; automatic=' + (!!DONATIONALERTS_ACCESS_TOKEN && !donationAuthWarned));
   a.donationOrders = Array.isArray(a.donationOrders) ? a.donationOrders : [];
   let changed = false; const now = Date.now();
   for (const o of a.donationOrders) if (o.status === 'pending' && o.expiresAt > 0 && o.expiresAt <= now) { o.status = 'expired'; changed = true; }
