@@ -865,14 +865,18 @@ function sendDonationOAuthPage(response, title, message, status = 200) {
   response.end(page.body);
 }
 function handleDonationConnectPost(request, response) {
-  log('DonationAlerts OAuth: получен POST /donationalerts/connect; content-type=' + String(request.headers['content-type'] || 'missing').slice(0, 80));
+  log('DonationAlerts OAuth: POST получен; content-type=' + String(request.headers['content-type'] || 'missing').slice(0, 80));
+  response.on('finish', () => log('DonationAlerts OAuth: ответ POST отправлен; status=' + response.statusCode));
   if (!DONATIONALERTS_CLIENT_SECRET || !DONATIONALERTS_CLIENT_ID || !DONATIONALERTS_REDIRECT_URI) {
+    log('DonationAlerts OAuth: остановка — отсутствует OAuth-конфигурация.');
     return sendDonationOAuthPage(response, 'Настройка не завершена', 'Сначала добавь Client Secret в переменные Render.', 503);
   }
   if (!TURSO_ENABLED || !tursoReady) {
+    log('DonationAlerts OAuth: остановка — Turso не готов.');
     return sendDonationOAuthPage(response, 'Хранилище недоступно', 'Нужно подключить Turso, чтобы безопасно сохранить токены.', 503);
   }
   if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/x-www-form-urlencoded')) {
+    log('DonationAlerts OAuth: остановка — неверный Content-Type.');
     return sendDonationOAuthPage(response, 'Неверный запрос', 'Открой страницу подключения заново.', 415);
   }
   let size = 0, chunks = [], tooLarge = false;
@@ -887,7 +891,9 @@ function handleDonationConnectPost(request, response) {
     const supplied = new URLSearchParams(Buffer.concat(chunks).toString('utf8')).get('client_secret') || '';
     const expectedBuffer = Buffer.from(DONATIONALERTS_CLIENT_SECRET, 'utf8');
     const suppliedBuffer = Buffer.from(supplied, 'utf8');
-    if (expectedBuffer.length !== suppliedBuffer.length || !crypto.timingSafeEqual(expectedBuffer, suppliedBuffer)) {
+    const secretMatches = expectedBuffer.length === suppliedBuffer.length && crypto.timingSafeEqual(expectedBuffer, suppliedBuffer);
+    log('DonationAlerts OAuth: тело запроса прочитано; bytes=' + size + '; secret_matches=' + secretMatches);
+    if (!secretMatches) {
       return sendDonationOAuthPage(response, 'Неверный App Secret', 'Введи API Key из приложения DonationAlerts. Значение не отображается и не сохраняется из формы.', 403);
     }
     const now = Date.now();
@@ -900,6 +906,7 @@ function handleDonationConnectPost(request, response) {
     authorize.searchParams.set('response_type', 'code');
     authorize.searchParams.set('scope', DONATIONALERTS_SCOPE);
     authorize.searchParams.set('state', state);
+    log('DonationAlerts OAuth: App Secret совпал; отправляю redirect на авторизацию DonationAlerts.');
     response.writeHead(303, {
       Location: authorize.toString(), 'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
