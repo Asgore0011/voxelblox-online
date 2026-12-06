@@ -1271,7 +1271,25 @@ function smtpSend(to, subject, text) {
   });
 }
 async function sendMail(to, subject, text) {
-  if (!SMTP.host) { log('[ПОЧТА не настроена — SMTP_HOST не задан] кому:', to, '|', subject, '\n' + text); return false }
+  const webAppUrl = String(process.env.MAIL_WEBAPP_URL || '').trim();
+  const apiToken = String(process.env.MAIL_API_TOKEN || '').trim();
+  if (webAppUrl) {
+    if (!apiToken) throw new Error('MAIL_API_TOKEN не задан в Render.');
+    const match = String(text || '').match(/(?:^|\\D)(\\d{6})(?:\\D|$)/);
+    if (!match) throw new Error('Не удалось извлечь шестизначный код письма.');
+    const response = await fetch(webAppUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: apiToken, to, code: match[1] }),
+      signal: AbortSignal.timeout(15000)
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result || result.ok !== true) {
+      throw new Error('Apps Script отклонил отправку письма' + (result && result.error ? ': ' + String(result.error).slice(0, 120) : ''));
+    }
+    return true;
+  }
+  if (!SMTP.host) { log('[ПОЧТА не настроена — SMTP_HOST не задан] кому:', to, '|', subject); throw new Error('Почтовый сервис не настроен.') }
   await smtpSend(to, subject, text); return true;
 }
 const MAIL_TX = {
