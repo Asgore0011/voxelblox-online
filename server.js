@@ -604,7 +604,7 @@ async function flushTurso() {
       let collection, record;
       if (kind === 'r' && key === 'reports') { collection = 'reports'; record = DB.reports; }
       else {
-        collection = TABLE[kind];
+        collection = kind === 'q' ? 'supportTickets' : TABLE[kind];
         if (!collection) continue;
         record = DB[COLL[kind]][key];
       }
@@ -1244,6 +1244,7 @@ SMTP.from = process.env.SMTP_FROM || SMTP.user || 'no-reply@voxelblox.local';
 SMTP.secure = process.env.SMTP_SECURE != null ? process.env.SMTP_SECURE === '1' : SMTP.port === 465;
 const b64 = s => Buffer.from(s, 'utf8').toString('base64');
 const addrOnly = s => (/<([^>]+)>/.exec(s) || [null, s])[1].trim();
+const SUPPORT_MAIL_READY = !!(SMTP.host || (String(process.env.MAIL_WEBAPP_URL || '').trim() && String(process.env.MAIL_API_TOKEN || '').trim()));
 function smtpSend(to, subject, text) {
   return new Promise((resolve, reject) => {
     let sock, buf = '', waiter = null, done = false;
@@ -1357,7 +1358,7 @@ H['email.verify'] = async (ws, m) => {   // шаг 2: ввести код — п
   const oldEmail = a.email || '';
   if (oldEmail) EMAILS.delete(oldEmail);
   a.email = r.email;
-  if (!oldEmail && !a.firstEmail) { a.firstEmail = r.email; a.firstEmailAt = Date.now() }
+  if (!a.firstEmail) { a.firstEmail = oldEmail || r.email; a.firstEmailAt = oldEmail ? 0 : Date.now() }
   if (oldEmail && oldEmail !== r.email) { a.emailHistory = Array.isArray(a.emailHistory) ? a.emailHistory : []; a.emailHistory.push({ email: oldEmail, at: Date.now(), by: a.nick }); if (a.emailHistory.length > 40) a.emailHistory.shift() }
   EMAILS.set(r.email, ws.u);
   if (oldEmail !== r.email) accountAudit(ws.u, oldEmail ? 'Verified email changed' : 'First email verified', a.nick, { oldEmail, newEmail: r.email });
@@ -1798,7 +1799,7 @@ H['admin.support.action'] = async (ws, m) => {
     ticketEvent(t, 'admin', actor, 'Возврат выполнен: +' + (a.coins - oldCoins) + ' Vobux.' + (note ? ' ' + note : ''), { kind: 'action' });
   } else if (action === 'password_reset') {
     if (!a.email) throw new Err('У аккаунта нет подтверждённой почты. Сначала подтверди новый адрес через процедуру ниже.');
-    if (!SMTP.host) throw new Err('На сервере не настроена отправка почты.');
+    if (!SUPPORT_MAIL_READY) throw new Err('На сервере не настроена отправка почты.');
     if (!take('support-reset:' + key, 1 / 3600, 3)) throw new Err('Для этого аккаунта недавно уже отправлялся код. Попробуй позже.');
     const code = issueCode('r:' + key, a.email), tx = MAIL_TX.reset.ru || MAIL_TX.reset.en;
     try { await sendMail(a.email, tx[0], tx[1](code, a.nick)); }
