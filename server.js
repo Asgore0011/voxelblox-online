@@ -1275,7 +1275,7 @@ async function sendMail(to, subject, text) {
   const apiToken = String(process.env.MAIL_API_TOKEN || '').trim();
   if (webAppUrl) {
     if (!apiToken) throw new Error('MAIL_API_TOKEN не задан в Render.');
-    const match = String(text || '').match(/(?:^|\\D)(\\d{6})(?:\\D|$)/);
+    const match = String(text || '').match(/(?:^|\D)(\d{6})(?:\D|$)/);
     if (!match) throw new Error('Не удалось извлечь шестизначный код письма.');
     const response = await fetch(webAppUrl, {
       method: 'POST',
