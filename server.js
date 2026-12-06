@@ -1723,7 +1723,7 @@ H['support.mine'] = async ws => {
   return { tickets: rows.map(supportTicket) };
 };
 H['support.reply'] = async (ws, m) => {
-  const a = need(ws), id = String(m.ticketId || ''), t = getSupportTicket(id), body = clean(String(m.body || ''), 1200);
+  const a = need(ws), id = String(m.ticketId || m.id || ''), t = getSupportTicket(id), body = clean(String(m.body || ''), 1200);
   if (!t || t.fromKey !== ws.u) throw new Err('Обращение не найдено.');
   if (body.length < 2) throw new Err('Напиши сообщение.');
   ticketEvent(t, 'player', a.nick, body);
@@ -1741,7 +1741,7 @@ H['admin.support.list'] = async (ws, m) => {
 };
 H['admin.support.reply'] = async (ws, m) => {
   adm(ws);
-  const id = String(m.ticketId || ''), t = getSupportTicket(id), body = clean(String(m.body || ''), 1200);
+  const id = String(m.ticketId || m.id || ''), t = getSupportTicket(id), body = clean(String(m.body || ''), 1200);
   if (!t) throw new Err('Обращение не найдено.');
   if (body.length < 2) throw new Err('Напиши ответ игроку.');
   ticketEvent(t, 'admin', DB.accounts[ws.u].nick, body);
@@ -1767,7 +1767,7 @@ H['admin.support.account'] = async (ws, m) => {
 };
 H['admin.support.action'] = async (ws, m) => {
   adm(ws);
-  const id = String(m.ticketId || ''), t = getSupportTicket(id);
+  const id = String(m.ticketId || m.id || ''), t = getSupportTicket(id);
   if (!t) throw new Err('Обращение не найдено.');
   const key = String(t.accountNick || '').toLowerCase(), a = DB.accounts[key];
   const action = String(m.action || ''), note = clean(String(m.note || ''), 240), actor = DB.accounts[ws.u].nick;
@@ -1820,7 +1820,7 @@ H['admin.support.action'] = async (ws, m) => {
 };
 H['admin.support.email.start'] = async (ws, m) => {
   adm(ws);
-  const id = String(m.ticketId || ''), t = getSupportTicket(id);
+  const id = String(m.ticketId || m.id || ''), t = getSupportTicket(id);
   if (!t) throw new Err('Обращение не найдено.');
   const key = String(t.accountNick || '').toLowerCase(), a = DB.accounts[key], email = normEmail(m.email);
   if (!a) throw new Err('Аккаунт не найден.');
@@ -1837,7 +1837,7 @@ H['admin.support.email.start'] = async (ws, m) => {
 };
 H['admin.support.email.finish'] = async (ws, m) => {
   adm(ws);
-  const id = String(m.ticketId || ''), t = getSupportTicket(id);
+  const id = String(m.ticketId || m.id || ''), t = getSupportTicket(id);
   if (!t) throw new Err('Обращение не найдено.');
   const key = String(t.accountNick || '').toLowerCase(), a = DB.accounts[key];
   if (!a) throw new Err('Аккаунт не найден.');
