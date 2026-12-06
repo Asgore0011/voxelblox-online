@@ -113,7 +113,7 @@ function clean(s, max) {
 }
 
 // ===================== база данных =====================
-let DB = { accounts: nul(), places: nul(), sessions: nul(), items: nul(), assets: nul(), reports: [] };
+let DB = { accounts: nul(), places: nul(), sessions: nul(), items: nul(), assets: nul(), reports: [], supportTickets: nul() };
 
 function toNul(src) { const o = nul(); if (src && typeof src === 'object') for (const k of Object.keys(src)) o[k] = src[k]; return o }
 
@@ -133,30 +133,32 @@ function readJsonDB() {
 function loadDB() {
   let raw = null;
   if (sqlite) {
-    sqlite.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS accounts(k TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS items(k TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS places(k TEXT PRIMARY KEY, owner TEXT, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS sessions(k TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS assets(k TEXT PRIMARY KEY, data TEXT NOT NULL);');
+    sqlite.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS accounts(k TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS items(k TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS places(k TEXT PRIMARY KEY, owner TEXT, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS sessions(k TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS assets(k TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS support_tickets(k TEXT PRIMARY KEY, data TEXT NOT NULL);');
     const rows = t => sqlite.prepare('SELECT k, data FROM ' + t).all();
     const acc = rows('accounts');
     if (!acc.length && !rows('places').length) {            // первый запуск: переносим старый data.json
       const old = readJsonDB();
       if (old) { raw = old; migrateToSqlite(old); try { fs.renameSync(FILE, FILE + '.migrated') } catch { } log('data.json перенесён в SQLite (файл переименован в data.json.migrated)') }
     } else {
-      raw = { accounts: {}, places: {}, sessions: {}, items: {}, assets: {} };
+      raw = { accounts: {}, places: {}, sessions: {}, items: {}, assets: {}, supportTickets: {} };
       for (const r of rows('assets')) { try { raw.assets[r.k] = JSON.parse(r.data) } catch { } }
       for (const r of rows('items')) { try { raw.items[r.k] = JSON.parse(r.data) } catch { } }
       for (const r of acc) { try { raw.accounts[r.k] = JSON.parse(r.data) } catch { } }
       for (const r of rows('places')) { try { raw.places[r.k] = JSON.parse(r.data) } catch { } }
       for (const r of rows('sessions')) { try { raw.sessions[r.k] = JSON.parse(r.data) } catch { } }
+      for (const r of rows('support_tickets')) { try { raw.supportTickets[r.k] = JSON.parse(r.data) } catch { } }
     }
   } else raw = readJsonDB();
   if (!raw || typeof raw !== 'object') return;
-  DB.accounts = toNul(raw.accounts); DB.places = toNul(raw.places); DB.sessions = toNul(raw.sessions); DB.items = toNul(raw.items); DB.assets = toNul(raw.assets || {}); DB.reports = Array.isArray(raw.reports) ? raw.reports.slice(-500) : [];
+  DB.accounts = toNul(raw.accounts); DB.places = toNul(raw.places); DB.sessions = toNul(raw.sessions); DB.items = toNul(raw.items); DB.assets = toNul(raw.assets || {}); DB.reports = Array.isArray(raw.reports) ? raw.reports.slice(-500) : []; DB.supportTickets = toNul(raw.supportTickets || {});
 }
 function migrateToSqlite(old) {   // сохраняем «как есть»; нормализация произойдёт при загрузке и запишется при следующем изменении
   sqlite.exec('BEGIN');
-  const a = sqlite.prepare('INSERT OR REPLACE INTO accounts(k,data) VALUES(?,?)'), p = sqlite.prepare('INSERT OR REPLACE INTO places(k,owner,data) VALUES(?,?,?)'), q = sqlite.prepare('INSERT OR REPLACE INTO sessions(k,data) VALUES(?,?)');
+  const a = sqlite.prepare('INSERT OR REPLACE INTO accounts(k,data) VALUES(?,?)'), p = sqlite.prepare('INSERT OR REPLACE INTO places(k,owner,data) VALUES(?,?,?)'), q = sqlite.prepare('INSERT OR REPLACE INTO sessions(k,data) VALUES(?,?)'), st = sqlite.prepare('INSERT OR REPLACE INTO support_tickets(k,data) VALUES(?,?)');
   for (const k of Object.keys(old.accounts || {})) a.run(k, JSON.stringify(old.accounts[k]));
   for (const k of Object.keys(old.places || {})) { const v = old.places[k]; p.run(k, String(v && v.owner || ''), JSON.stringify(v)) }
   for (const k of Object.keys(old.sessions || {})) q.run(k, JSON.stringify(old.sessions[k]));
+  for (const k of Object.keys(old.supportTickets || {})) st.run(k, JSON.stringify(old.supportTickets[k]));
   sqlite.exec('COMMIT');
 }
 loadDB();
@@ -210,7 +212,7 @@ async function tursoExecute(sql, args = [], wantRows = true) {
 }
 function currentTursoRecords() {
   const records = [];
-  for (const collection of ['accounts', 'places', 'sessions', 'items', 'assets']) {
+  for (const collection of ['accounts', 'places', 'sessions', 'items', 'assets', 'supportTickets']) {
     const table = DB[collection];
     for (const key of Object.keys(table)) records.push({ collection, key, data: JSON.stringify(table[key]) });
   }
@@ -250,7 +252,7 @@ async function initTursoStore() {
     }
     await tursoExecute("INSERT INTO voxelblox_meta(key, value) VALUES ('initialized', '1') ON CONFLICT(key) DO UPDATE SET value = '1'", [], false);
   }
-  DB.accounts = nul(); DB.places = nul(); DB.sessions = nul(); DB.items = nul(); DB.assets = nul(); DB.reports = [];
+  DB.accounts = nul(); DB.places = nul(); DB.sessions = nul(); DB.items = nul(); DB.assets = nul(); DB.reports = []; DB.supportTickets = nul();
   let offset = 0, loaded = 0;
   for (;;) {
     const page = await tursoExecute('SELECT collection, record_key, data FROM voxelblox_records ORDER BY collection, record_key LIMIT ? OFFSET ?', [100, offset], true);
@@ -262,7 +264,7 @@ async function initTursoStore() {
       if (typeof raw !== 'string') throw new Error('В Turso найдена запись с некорректными данными.');
       const value = JSON.parse(raw);
       if (collection === 'reports' && key === 'reports') DB.reports = Array.isArray(value) ? value.slice(-500) : [];
-      else if (['accounts', 'places', 'sessions', 'items', 'assets'].includes(collection)) DB[collection][key] = value;
+      else if (['accounts', 'places', 'sessions', 'items', 'assets', 'supportTickets'].includes(collection)) DB[collection][key] = value;
       loaded++;
     }
     offset += rows.length;
@@ -354,7 +356,17 @@ function normAccount(key, a) {
 
   if (typeof eq.hc === 'string' && /^#[0-9a-f]{6}$/i.test(eq.hc)) r.eq.hc = eq.hc.toLowerCase();
   if (a.lastLogin) r.lastLogin = +a.lastLogin || 0;
+  r.loginHistory = (Array.isArray(a.loginHistory) ? a.loginHistory : []).slice(-30).map(x => Math.max(0, Math.floor(+x || 0))).filter(Boolean);
   if (typeof a.email === 'string' && a.email.length <= 120 && EMAIL_RE.test(a.email)) r.email = a.email.toLowerCase();   // только подтверждённая кодом
+  if (typeof a.firstEmail === 'string' && a.firstEmail.length <= 120 && EMAIL_RE.test(a.firstEmail)) { r.firstEmail = a.firstEmail.toLowerCase(); r.firstEmailAt = Math.max(0, +a.firstEmailAt || 0) }
+  r.emailHistory = (Array.isArray(a.emailHistory) ? a.emailHistory : []).slice(-40).map(x => x && typeof x === 'object' ? ({ email: typeof x.email === 'string' && EMAIL_RE.test(x.email) ? x.email.toLowerCase() : '', at: Math.max(0, +x.at || 0), by: clean(String(x.by || ''), 24) }) : null).filter(x => x && x.email);
+  r.supportAudit = (Array.isArray(a.supportAudit) ? a.supportAudit : []).slice(-120).map(x => {
+    if (!x || typeof x !== 'object') return null;
+    const item = { at: Math.max(0, +x.at || 0), by: clean(String(x.by || ''), 24), action: clean(String(x.action || ''), 100), note: clean(String(x.note || ''), 240), ticketId: clean(String(x.ticketId || ''), 32) };
+    for (const k of ['delta', 'oldCoins', 'newCoins']) if (Number.isFinite(+x[k])) item[k] = +x[k];
+    for (const k of ['oldEmail', 'newEmail']) if (typeof x[k] === 'string') item[k] = x[k].slice(0, 120);
+    return item;
+  }).filter(Boolean);
   const ids = v => Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string' && x.length <= 16))].slice(0, 300) : [];
   r.fr = ids(a.fr); r.inc = ids(a.inc); r.out = ids(a.out); r.following = ids(a.following);   // друзья, запросы и подписки
   return r;
@@ -570,7 +582,7 @@ function normalizeAll() {
 
 // --- запись: в SQLite пишутся только изменённые строки (одной транзакцией); в режиме JSON — файл целиком, атомарно ---
 const dirtySet = new Set(); let saveTimer = null, writing = false, again = false, lastBak = 0;
-const TABLE = { a: 'accounts', p: 'places', s: 'sessions', i: 'items', t: 'assets' }, COLL = { a: 'accounts', p: 'places', s: 'sessions', i: 'items', t: 'assets' };
+const TABLE = { a: 'accounts', p: 'places', s: 'sessions', i: 'items', t: 'assets', q: 'support_tickets' }, COLL = { a: 'accounts', p: 'places', s: 'sessions', i: 'items', t: 'assets', q: 'supportTickets' };
 function dirty(kind, key) { dirtySet.add(kind + ':' + key); save() }
 function saveReports() { if (TURSO_ENABLED) dirty('r', 'reports'); else save() }
 function save() { if (!saveTimer) saveTimer = setTimeout(flush, TURSO_ENABLED || sqlite ? 300 : 1000) }
@@ -1180,8 +1192,10 @@ H.register = async (ws, m) => {
   if (!take('reg:' + ws.ip, 10 / 3600, 10)) throw new Err('Слишком много регистраций с этого адреса. Попробуй позже.');
   const pw = await hashPw(pass);
   if (DB.accounts[key] || SKEL.has(sk)) throw new Err('Этот ник уже занят.');   // повторная проверка: за время хэширования мог зарегистрироваться другой
-  const a = { nick, pw, created: Date.now(), coins: 25, owned: [], eq: {}, pets: nul(), seen: [], adel: false, freeBundleClaimed: false, lastLogin: Date.now(), fr: [], inc: [], out: [] };
+  const createdAt = Date.now();
+  const a = { nick, pw, created: createdAt, coins: 25, owned: [], eq: {}, pets: nul(), seen: [], adel: false, freeBundleClaimed: false, lastLogin: createdAt, loginHistory: [createdAt], fr: [], inc: [], out: [] };
   DB.accounts[key] = a; SKEL.set(sk, key);
+  accountAudit(key, 'Account created', nick, { note: 'Registration completed' });
   const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key);
   return { token, me: pub(a) };
 };
@@ -1204,6 +1218,7 @@ H.login = async (ws, m) => {
   fails.delete(kIpNick);
   if (banActive(a) && !ADMINS.has(key)) throw new Err(banMsg(a));
   a.lastLogin = Date.now();
+  a.loginHistory = Array.isArray(a.loginHistory) ? a.loginHistory : []; a.loginHistory.push(a.lastLogin); if (a.loginHistory.length > 30) a.loginHistory.splice(0, a.loginHistory.length - 30);
   const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key);
   return { token, me: pub(a) };
 };
@@ -1339,13 +1354,23 @@ H['email.verify'] = async (ws, m) => {   // шаг 2: ввести код — п
   if (r === null) throw new Err('Код устарел. Запроси новый.');
   if (r === false) throw new Err('Неверный код.');
   if (EMAILS.has(r.email) && EMAILS.get(r.email) !== ws.u) throw new Err('Эта почта уже привязана к другому аккаунту.');
-  if (a.email) EMAILS.delete(a.email);
-  a.email = r.email; EMAILS.set(r.email, ws.u); dirty('a', ws.u);
+  const oldEmail = a.email || '';
+  if (oldEmail) EMAILS.delete(oldEmail);
+  a.email = r.email;
+  if (!oldEmail && !a.firstEmail) { a.firstEmail = r.email; a.firstEmailAt = Date.now() }
+  if (oldEmail && oldEmail !== r.email) { a.emailHistory = Array.isArray(a.emailHistory) ? a.emailHistory : []; a.emailHistory.push({ email: oldEmail, at: Date.now(), by: a.nick }); if (a.emailHistory.length > 40) a.emailHistory.shift() }
+  EMAILS.set(r.email, ws.u);
+  if (oldEmail !== r.email) accountAudit(ws.u, oldEmail ? 'Verified email changed' : 'First email verified', a.nick, { oldEmail, newEmail: r.email });
+  dirty('a', ws.u);
   return { me: pub(a) };
 };
 H['email.remove'] = async (ws, m) => {
   secureAuthOnly(ws); const a = need(ws); await needPw(ws, a, m.pass);
-  if (a.email) { EMAILS.delete(a.email); delete a.email; dirty('a', ws.u) }
+  if (a.email) {
+    const oldEmail = a.email; EMAILS.delete(oldEmail); delete a.email;
+    a.emailHistory = Array.isArray(a.emailHistory) ? a.emailHistory : []; a.emailHistory.push({ email: oldEmail, at: Date.now(), by: a.nick }); if (a.emailHistory.length > 40) a.emailHistory.shift();
+    accountAudit(ws.u, 'Verified email removed', a.nick, { oldEmail, note: 'Removed by account owner' }); dirty('a', ws.u);
+  }
   MAILV.delete('v:' + ws.u);
   return { me: pub(a) };
 };
@@ -1371,7 +1396,7 @@ H['pw.reset'] = async (ws, m) => {
   if (a.email !== r.email) throw new Err('Неверный или просроченный код.');
   const e2 = validPw(m.pass, a.nick); if (e2) { MAILV.set('r:' + key, r); r.tries = Math.max(0, r.tries - 1); throw new Err(e2) }
   const pw = await hashPw(m.pass);
-  a.pw = pw; delete a.hash; dirty('a', key);
+  a.pw = pw; delete a.hash; accountAudit(key, 'Password reset completed', a.nick, { note: 'Completed through verified email code' }); dirty('a', key);
   for (const h of Object.keys(DB.sessions)) if (DB.sessions[h].u === key) { delete DB.sessions[h]; dirty('s', h) }   // все старые входы разлогиниваются
   for (const w of wss.clients) if (w.u === key) dropAuth(w);
   fails.delete(kN);
@@ -1647,6 +1672,196 @@ H['admin.report.set'] = async (ws, m) => {
   if (m.del) DB.reports.splice(i, 1); else DB.reports[i].status = m.status === 'open' ? 'open' : 'done';
   saveReports(); return 1;
 };
+function accountAudit(key, action, actor, extra = {}) {
+  const a = DB.accounts[key]; if (!a) return;
+  const item = { at: Date.now(), by: clean(String(actor || 'system'), 24), action: clean(String(action || 'Account updated'), 100), note: clean(String(extra.note || ''), 240), ticketId: clean(String(extra.ticketId || ''), 32) };
+  for (const k of ['delta', 'oldCoins', 'newCoins']) if (Number.isFinite(+extra[k])) item[k] = +extra[k];
+  for (const k of ['oldEmail', 'newEmail']) if (typeof extra[k] === 'string') item[k] = extra[k].slice(0, 120);
+  a.supportAudit = Array.isArray(a.supportAudit) ? a.supportAudit : [];
+  a.supportAudit.push(item); if (a.supportAudit.length > 120) a.supportAudit.splice(0, a.supportAudit.length - 120);
+  dirty('a', key);
+}
+function ticketEvent(t, role, by, body, extra = {}) {
+  t.thread = Array.isArray(t.thread) ? t.thread : [];
+  t.thread.push({ role, by: clean(String(by || ''), 24), body: clean(String(body || ''), 1200), at: Date.now(), kind: extra.kind || 'message' });
+  if (t.thread.length > 100) t.thread.splice(0, t.thread.length - 100);
+  t.updatedAt = Date.now(); dirty('q', t.id);
+}
+const SUPPORT_CATEGORIES = new Set(['account_access', 'password', 'email', 'vobux', 'purchase', 'ban', 'player_report', 'bug', 'other']);
+const supportTicket = t => ({
+  id: t.id, createdAt: t.createdAt, updatedAt: t.updatedAt, from: t.from, accountNick: t.accountNick,
+  category: t.category, categoryLabel: t.categoryLabel, details: t.details, desired: t.desired,
+  contactEmail: t.contactEmail || '', status: t.status, thread: Array.isArray(t.thread) ? t.thread : []
+});
+const getSupportTicket = id => Object.hasOwn(DB.supportTickets, id) ? DB.supportTickets[id] : null;
+
+H['support.create'] = async (ws, m) => {
+  const a = need(ws); rateUser(ws, 'support-create', 1 / 3600, 3);
+  const accountNick = clean(String(m.accountNick || a.nick), 16), category = String(m.category || 'other');
+  const details = clean(String(m.details || ''), 2000), desired = clean(String(m.desired || ''), 1000);
+  const contactEmail = m.contactEmail ? normEmail(m.contactEmail) : '';
+  const nickError = validNick(accountNick);
+  if (nickError) throw new Err(nickError);
+  if (!SUPPORT_CATEGORIES.has(category)) throw new Err('Выбери категорию обращения.');
+  if (details.length < 8 || desired.length < 4) throw new Err('Опиши проблему и желаемое решение подробнее.');
+  if (contactEmail && (contactEmail.length > 120 || !EMAIL_RE.test(contactEmail))) throw new Err('Укажи корректную контактную почту.');
+  const id = crypto.randomBytes(8).toString('hex'), now = Date.now();
+  const labels = { account_access: 'Восстановление аккаунта', password: 'Сброс пароля', email: 'Смена почты', vobux: 'Проблема с Vobux', purchase: 'Покупка или предмет', ban: 'Апелляция блокировки', player_report: 'Жалоба на игрока', bug: 'Ошибка / техническая проблема', other: 'Другое' };
+  const t = { id, createdAt: now, updatedAt: now, from: a.nick, fromKey: ws.u, accountNick, category, categoryLabel: labels[category], details, desired, contactEmail, status: 'open', thread: [], audit: [] };
+  DB.supportTickets[id] = t;
+  const ids = Object.keys(DB.supportTickets);
+  if (ids.length > 1000) {
+    ids.sort((x, y) => (+DB.supportTickets[x].createdAt || 0) - (+DB.supportTickets[y].createdAt || 0));
+    for (const oldId of ids.slice(0, ids.length - 1000)) { delete DB.supportTickets[oldId]; dirty('q', oldId) }
+  }
+  dirty('q', id);
+  return { id, status: t.status };
+};
+H['support.mine'] = async ws => {
+  need(ws);
+  const rows = Object.values(DB.supportTickets).filter(t => t && t.fromKey === ws.u).sort((a, b) => b.createdAt - a.createdAt).slice(0, 100);
+  return { tickets: rows.map(supportTicket) };
+};
+H['support.reply'] = async (ws, m) => {
+  const a = need(ws), id = String(m.ticketId || ''), t = getSupportTicket(id), body = clean(String(m.body || ''), 1200);
+  if (!t || t.fromKey !== ws.u) throw new Err('Обращение не найдено.');
+  if (body.length < 2) throw new Err('Напиши сообщение.');
+  ticketEvent(t, 'player', a.nick, body);
+  if (t.status === 'resolved' || t.status === 'rejected' || t.status === 'waiting') t.status = 'open';
+  dirty('q', id);
+  return { ticket: supportTicket(t) };
+};
+H['admin.support.list'] = async (ws, m) => {
+  adm(ws);
+  const status = String(m.status || 'all');
+  let rows = Object.values(DB.supportTickets).filter(Boolean);
+  if (status !== 'all') rows = rows.filter(t => t.status === status);
+  rows.sort((a, b) => b.updatedAt - a.updatedAt);
+  return { tickets: rows.slice(0, 250).map(supportTicket) };
+};
+H['admin.support.reply'] = async (ws, m) => {
+  adm(ws);
+  const id = String(m.ticketId || ''), t = getSupportTicket(id), body = clean(String(m.body || ''), 1200);
+  if (!t) throw new Err('Обращение не найдено.');
+  if (body.length < 2) throw new Err('Напиши ответ игроку.');
+  ticketEvent(t, 'admin', DB.accounts[ws.u].nick, body);
+  if (t.status !== 'resolved' && t.status !== 'rejected') t.status = 'waiting';
+  dirty('q', id);
+  return { status: t.status };
+};
+H['admin.support.account'] = async (ws, m) => {
+  adm(ws);
+  const key = String(m.nick || '').trim().toLowerCase(), a = DB.accounts[key];
+  if (!a) throw new Err('Аккаунт не найден.');
+  const placeCount = Object.values(DB.places).filter(p => p && String(p.owner || '').toLowerCase() === key).length;
+  return {
+    nick: a.nick, created: a.created || 0, lastLogin: a.lastLogin || 0,
+    loginHistory: Array.isArray(a.loginHistory) ? a.loginHistory.slice(-30) : [],
+    coins: a.coins, currentEmail: a.email || '', firstEmail: a.firstEmail || '',
+    firstEmailAt: a.firstEmailAt || 0, emailHistory: Array.isArray(a.emailHistory) ? a.emailHistory : [],
+    supportAudit: Array.isArray(a.supportAudit) ? a.supportAudit : [],
+    placeCount, ownedItems: Array.isArray(a.owned) ? a.owned.length : 0,
+    ban: a.ban ? { until: a.ban.until, reason: a.ban.reason, by: a.ban.by, at: a.ban.at } : null,
+    passwordState: 'Пароль и его хэш не показываются. Доступен безопасный сброс по подтверждённой почте.'
+  };
+};
+H['admin.support.action'] = async (ws, m) => {
+  adm(ws);
+  const id = String(m.ticketId || ''), t = getSupportTicket(id);
+  if (!t) throw new Err('Обращение не найдено.');
+  const key = String(t.accountNick || '').toLowerCase(), a = DB.accounts[key];
+  const action = String(m.action || ''), note = clean(String(m.note || ''), 240), actor = DB.accounts[ws.u].nick;
+  t.audit = Array.isArray(t.audit) ? t.audit : [];
+  if (['resolve', 'reject', 'reopen'].includes(action)) {
+    t.status = action === 'resolve' ? 'resolved' : action === 'reject' ? 'rejected' : 'open';
+    ticketEvent(t, 'admin', actor, note || ({ resolve: 'Обращение отмечено как решённое.', reject: 'Обращение отклонено администратором.', reopen: 'Обращение возвращено в работу.' })[action], { kind: 'status' });
+    t.audit.push({ at: Date.now(), by: ws.u, action, note }); if (t.audit.length > 100) t.audit.shift();
+    dirty('q', id);
+    return { status: t.status };
+  }
+  if (!a) throw new Err('Указанный аккаунт не найден; проверь ник в обращении.');
+  if (ADMINS.has(key)) throw new Err('Нельзя выполнять восстановительные действия над аккаунтом администратора через обычную заявку.');
+  if (['refund', 'password_reset', 'unban', 'force_logout'].includes(action) && t.audit.some(x => x && x.action === action)) throw new Err('Это действие уже выполнялось по данному обращению.');
+
+  if (action === 'unban') {
+    if (!a.ban) throw new Err('У аккаунта нет блокировки.');
+    const oldReason = a.ban.reason || '';
+    delete a.ban;
+    accountAudit(key, 'Account restored (unbanned)', ws.u, { ticketId: id, note: note || oldReason });
+    ticketEvent(t, 'admin', actor, 'Блокировка аккаунта снята.' + (note ? ' ' + note : ''), { kind: 'action' });
+  } else if (action === 'refund') {
+    const n = Math.floor(+m.amount);
+    if (!Number.isFinite(n) || n < 1 || n > 1000000) throw new Err('Сумма возврата должна быть от 1 до 1 000 000 Vobux.');
+    const oldCoins = a.coins;
+    a.coins = Math.min(1000000000, Math.max(0, Math.floor(+a.coins || 0)) + n);
+    accountAudit(key, 'Support Vobux refund', ws.u, { oldCoins, newCoins: a.coins, delta: a.coins - oldCoins, ticketId: id, note });
+    ticketEvent(t, 'admin', actor, 'Возврат выполнен: +' + (a.coins - oldCoins) + ' Vobux.' + (note ? ' ' + note : ''), { kind: 'action' });
+  } else if (action === 'password_reset') {
+    if (!a.email) throw new Err('У аккаунта нет подтверждённой почты. Сначала подтверди новый адрес через процедуру ниже.');
+    if (!SMTP.host) throw new Err('На сервере не настроена отправка почты.');
+    if (!take('support-reset:' + key, 1 / 3600, 3)) throw new Err('Для этого аккаунта недавно уже отправлялся код. Попробуй позже.');
+    const code = issueCode('r:' + key, a.email), tx = MAIL_TX.reset.ru || MAIL_TX.reset.en;
+    try { await sendMail(a.email, tx[0], tx[1](code, a.nick)); }
+    catch (e) { MAILV.delete('r:' + key); log('Не удалось отправить письмо сброса:', e.message); throw new Err('Не удалось отправить письмо для сброса пароля. Проверь SMTP.'); }
+    accountAudit(key, 'Password reset code sent', ws.u, { ticketId: id, note });
+    ticketEvent(t, 'admin', actor, 'На подтверждённую почту отправлен одноразовый код сброса. Администратор не видит и не устанавливает пароль.' + (note ? ' ' + note : ''), { kind: 'action' });
+  } else if (action === 'force_logout') {
+    let removed = 0;
+    for (const h of Object.keys(DB.sessions)) if (DB.sessions[h].u === key) { delete DB.sessions[h]; dirty('s', h); removed++ }
+    for (const client of wss.clients) if (client.u === key) dropAuth(client);
+    accountAudit(key, 'All sessions revoked', ws.u, { ticketId: id, note: note || ('Revoked sessions: ' + removed) });
+    ticketEvent(t, 'admin', actor, 'Все активные сессии аккаунта завершены. Игроку потребуется войти заново.', { kind: 'action' });
+  } else {
+    throw new Err('Неизвестное действие поддержки.');
+  }
+  t.audit.push({ at: Date.now(), by: ws.u, action, note }); if (t.audit.length > 100) t.audit.shift();
+  t.updatedAt = Date.now(); dirty('a', key); dirty('q', id);
+  return { status: t.status, coins: a.coins };
+};
+H['admin.support.email.start'] = async (ws, m) => {
+  adm(ws);
+  const id = String(m.ticketId || ''), t = getSupportTicket(id);
+  if (!t) throw new Err('Обращение не найдено.');
+  const key = String(t.accountNick || '').toLowerCase(), a = DB.accounts[key], email = normEmail(m.email);
+  if (!a) throw new Err('Аккаунт не найден.');
+  if (!SMTP.host) throw new Err('На сервере не настроена отправка почты.');
+  if (email.length > 120 || !EMAIL_RE.test(email)) throw new Err('Укажи корректный адрес почты.');
+  if (a.email && a.email === email) throw new Err('Этот адрес уже установлен у аккаунта.');
+  if (EMAILS.has(email) && EMAILS.get(email) !== key) throw new Err('Эта почта уже привязана к другому аккаунту.');
+  const slot = 'support-email:' + id, code = issueCode(slot, email), tx = MAIL_TX.verify.ru || MAIL_TX.verify.en;
+  try { await sendMail(email, tx[0], tx[1](code)); }
+  catch (e) { MAILV.delete(slot); log('Не удалось отправить код новой почты:', e.message); throw new Err('Не удалось отправить код на новый адрес. Проверь SMTP или почту.'); }
+  ticketEvent(t, 'admin', DB.accounts[ws.u].nick, 'На новый адрес отправлен код проверки владения. Почта изменится только после подтверждения кода.', { kind: 'action' });
+  dirty('q', id);
+  return { sent: true };
+};
+H['admin.support.email.finish'] = async (ws, m) => {
+  adm(ws);
+  const id = String(m.ticketId || ''), t = getSupportTicket(id);
+  if (!t) throw new Err('Обращение не найдено.');
+  const key = String(t.accountNick || '').toLowerCase(), a = DB.accounts[key];
+  if (!a) throw new Err('Аккаунт не найден.');
+  const r = checkCode('support-email:' + id, m.code);
+  if (r === null) throw new Err('Код устарел. Запроси новый.');
+  if (r === false) throw new Err('Неверный код.');
+  if (EMAILS.has(r.email) && EMAILS.get(r.email) !== key) throw new Err('Эта почта уже привязана к другому аккаунту.');
+  const oldEmail = a.email || '';
+  if (oldEmail) EMAILS.delete(oldEmail);
+  a.email = r.email; EMAILS.set(r.email, key);
+  if (!oldEmail && !a.firstEmail) { a.firstEmail = r.email; a.firstEmailAt = Date.now() }
+  if (oldEmail && oldEmail !== r.email) {
+    a.emailHistory = Array.isArray(a.emailHistory) ? a.emailHistory : [];
+    a.emailHistory.push({ email: oldEmail, at: Date.now(), by: DB.accounts[ws.u].nick });
+    if (a.emailHistory.length > 40) a.emailHistory.shift();
+  }
+  accountAudit(key, 'Admin-approved email change', ws.u, { oldEmail, newEmail: r.email, ticketId: id, note: clean(String(m.note || ''), 240) });
+  ticketEvent(t, 'admin', DB.accounts[ws.u].nick, 'Новый адрес подтверждён кодом и установлен: ' + r.email, { kind: 'action' });
+  t.audit.push({ at: Date.now(), by: ws.u, action: 'email_change', note: clean(String(m.note || ''), 240) });
+  if (t.audit.length > 100) t.audit.shift();
+  t.updatedAt = Date.now(); dirty('a', key); dirty('q', id); MAILV.delete('support-email:' + id);
+  return { email: r.email };
+};
+
 H['admin.find'] = async (ws, m) => {
   adm(ws); const q = String(m.q || '').trim().toLowerCase().slice(0, 40);
   const users = Object.keys(DB.accounts).filter(k => !q || k.includes(q)).slice(0, 30).map(k => { const a = DB.accounts[k]; return { nick: a.nick, coins: a.coins, ban: banActive(a) ? { until: a.ban.until, reason: a.ban.reason } : null } });
@@ -1656,19 +1871,24 @@ H['admin.find'] = async (ws, m) => {
 H['admin.coins'] = async (ws, m) => {
   adm(ws); const key = String(m.nick || '').toLowerCase(), a = Object.hasOwn(DB.accounts, key) ? DB.accounts[key] : null; if (!a) throw new Err('Игрок не найден.');
   const n = Math.floor(+m.amount); if (!Number.isFinite(n) || n < 0 || n > 1e9) throw new Err('Количество: от 0 до 1 000 000 000.');
-  a.coins = Math.max(0, m.mode === 'take' ? a.coins - n : m.mode === 'set' ? n : a.coins + n); dirty('a', key); return { coins: a.coins };
+  const oldCoins = a.coins;
+  a.coins = Math.max(0, m.mode === 'take' ? a.coins - n : m.mode === 'set' ? n : a.coins + n);
+  accountAudit(key, 'Admin Vobux adjustment', ws.u, { oldCoins, newCoins: a.coins, delta: a.coins - oldCoins, note: clean(String(m.note || ''), 240) });
+  dirty('a', key); return { coins: a.coins };
 };
 H['admin.ban'] = async (ws, m) => {
   adm(ws); const key = String(m.nick || '').toLowerCase(), a = Object.hasOwn(DB.accounts, key) ? DB.accounts[key] : null; if (!a) throw new Err('Игрок не найден.');
   if (ADMINS.has(key)) throw new Err('Администратора забанить нельзя.');
   const h = Math.max(0, Math.min(24 * 3650, +m.hours || 0));
   a.ban = { until: h ? Date.now() + h * 36e5 : 0, reason: clean(String(m.reason || 'не указана'), 200), by: ws.u, at: Date.now() };
+  accountAudit(key, 'Account banned', ws.u, { note: a.ban.reason });
   for (const k of Object.keys(DB.sessions)) if (DB.sessions[k].u === key) { delete DB.sessions[k]; dirty('s', k) }
   dirty('a', key); return 1;
 };
 H['admin.unban'] = async (ws, m) => {
   adm(ws); const key = String(m.nick || '').toLowerCase(); if (!Object.hasOwn(DB.accounts, key)) throw new Err('Игрок не найден.');
-  delete DB.accounts[key].ban; dirty('a', key); return 1;
+  const oldReason = DB.accounts[key].ban && DB.accounts[key].ban.reason || '';
+  delete DB.accounts[key].ban; accountAudit(key, 'Account unbanned', ws.u, { note: oldReason }); dirty('a', key); return 1;
 };
 H['admin.place.delete'] = async (ws, m) => {
   adm(ws); const id = strId(m.id); if (!id || !Object.hasOwn(DB.places, id)) throw new Err('Плейс не найден.');
@@ -1693,7 +1913,9 @@ H['bundle.buy'] = async (ws) => {
   const balance = Math.max(0, Math.floor(Number(a.coins) || 0));
   if (balance < FASTFOOD_BUNDLE.price) throw new Err('Не хватает монет. Fast Food Bundle стоит 200 монет.');
   const nextOwned = [...new Set([...(Array.isArray(a.owned) ? a.owned : []), ...missing])];
+  const oldCoins = a.coins;
   a.coins = balance - FASTFOOD_BUNDLE.price;
+  accountAudit(ws.u, 'Fast Food Bundle purchase', ws.u, { oldCoins, newCoins: a.coins, delta: a.coins - oldCoins, note: 'Fast Food Bundle' });
   a.owned = nextOwned;
   dirty('a', ws.u); return pub(a);
 };
@@ -1783,8 +2005,12 @@ H.shop = async (ws, m) => {
     const own = it.owner.toLowerCase() === ws.u;
     if (!own && it.price > 0 && !a.owned.includes(val)) {
       if (a.coins < it.price) throw new Err('Не хватает монет.');
-      a.coins -= it.price; a.owned.push(val); it.sales++; dirty('i', id);
-      const cr = DB.accounts[it.owner.toLowerCase()]; if (cr) { cr.coins += Math.floor(it.price * 0.7); dirty('a', it.owner.toLowerCase()) }
+      const buyerOldCoins = a.coins;
+      a.coins -= it.price; a.owned.push(val); it.sales++;
+      accountAudit(ws.u, 'Marketplace purchase', ws.u, { oldCoins: buyerOldCoins, newCoins: a.coins, delta: a.coins - buyerOldCoins, note: clean(String(it.name || id), 100) });
+      dirty('i', id);
+      const creatorKey = it.owner.toLowerCase(), cr = DB.accounts[creatorKey];
+      if (cr) { const payout = Math.floor(it.price * 0.7), creatorOldCoins = cr.coins; cr.coins += payout; if (payout) accountAudit(creatorKey, 'Marketplace creator payout', ws.u, { oldCoins: creatorOldCoins, newCoins: cr.coins, delta: payout, note: clean(String(it.name || id), 100) }); dirty('a', creatorKey) }
     }
     if (k === 'hat') delete a.eq.acc; else if (k === 'acc') delete a.eq.hat;
     a.eq[k] = val; dirty('a', ws.u); return pub(a);
@@ -1794,7 +2020,8 @@ H.shop = async (ws, m) => {
   const key = shopKey(k, val);
   if (it[2] > 0 && !a.owned.includes(key)) {
     if (a.coins < it[2]) throw new Err('Не хватает монет.');
-    a.coins -= it[2]; a.owned.push(key);
+    const oldCoins = a.coins; a.coins -= it[2]; a.owned.push(key);
+    accountAudit(ws.u, 'Shop purchase', ws.u, { oldCoins, newCoins: a.coins, delta: a.coins - oldCoins, note: key });
   }
   if (k === 'hat') delete a.eq.acc;
   a.eq[k] = val;
@@ -1808,7 +2035,9 @@ H['egg.hatch'] = async (ws, m) => {
   const n = m.n === 1 ? 1 : m.n === 3 ? 3 : 0; if (!n) throw new Err('Неверное количество яиц.');
   const cost = EGG.price * n; if (a.coins < cost) throw new Err('Не хватает монет.');
   a.pets = a.pets || nul(); a.seen = a.seen || [];
-  a.coins -= cost; const results = [];
+  const oldCoins = a.coins; a.coins -= cost;
+  accountAudit(ws.u, 'Egg purchase', ws.u, { oldCoins, newCoins: a.coins, delta: a.coins - oldCoins, note: String(n) + ' egg(s)' });
+  const results = [];
   for (let i = 0; i < n; i++) {
     const p = rollPet(); if (!a.seen.includes(p.id)) a.seen.push(p.id);
     const del = a.adel === true && p.r === 'Common';
@@ -2649,7 +2878,9 @@ async function pollDonationAlerts() {
         if (Math.round(amount * 100) !== Math.round(order.rub * 100)) continue;
         const used = Object.values(DB.accounts).some(acc => (acc.donationOrders || []).some(o => o.status === 'paid' && o.donationId === donationId));
         if (used) continue;
+        const oldCoins = account.coins;
         account.coins = Math.min(1000000000, Math.max(0, Math.floor(+account.coins || 0)) + order.coins);
+        accountAudit(accountKey, 'DonationAlerts Vobux credit', 'DonationAlerts', { oldCoins, newCoins: account.coins, delta: account.coins - oldCoins, note: 'Order ' + order.code });
         order.status = 'paid'; order.donationId = donationId; order.paidAt = Date.now();
         order.donor = clean(String(donation.username || ''), 50);
         const paidPack = DONATION_PACK_BY_COINS.get(order.coins);
