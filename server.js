@@ -550,12 +550,44 @@ function communityImage(value) {
   return value;
 }
 
+
+function normExperienceSettings(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  const security = s.security && typeof s.security === 'object' ? s.security : {};
+  const communication = s.communication && typeof s.communication === 'object' ? s.communication : {};
+  const list = (value, max) => Array.isArray(value) ? value.slice(0, max) : [];
+  return {
+    name: clean(s.name, 30), description: clean(s.description, 400),
+    maturity: clean(s.maturity || 'Not Submitted', 40),
+    badges: list(s.badges, 100).map(b => ({
+      icon: clean(b && b.icon, 8), name: clean(b && b.name, 40),
+      description: clean(b && b.description, 120)
+    })).filter(b => b.name),
+    paidAccess: s.paidAccess === true,
+    paidPrice: Math.max(1, Math.min(100000, Math.floor(Number(s.paidPrice) || 25))),
+    privateServers: s.privateServers === true,
+    security: {
+      http: security.http === true, api: security.api === true,
+      sales: security.sales === true, teleports: security.teleports === true,
+      mesh: security.mesh === true, assets: security.assets === true
+    },
+    secrets: list(s.secrets, 100).map(x => clean(x, 40)).filter(Boolean),
+    places: list(s.places, 100).map(p => ({
+      id: clean(p && p.id, 40), name: clean(p && p.name, 50),
+      version: Math.max(1, Math.min(1000, Math.floor(Number(p && p.version) || 1))),
+      maxPlayers: Math.max(1, Math.min(100, Math.floor(Number(p && p.maxPlayers) || 50))),
+      current: !!(p && p.current)
+    })).filter(p => p.name),
+    communication: { chat: communication.chat !== false, voice: communication.voice === true }
+  };
+}
 function normPlace(id, p) {
   if (!p || typeof p !== 'object' || typeof p.owner !== 'string') return null;
   const r = { name: clean(p.name, 30) || 'Плейс', owner: p.owner, plays: Math.max(0, Math.floor(+p.plays || 0)), created: +p.created || +p.updated || Date.now(), updated: +p.updated || Date.now() };
   const c = cleanContent(p.objs, p.scripts, false, p.tree); r.objs = c.objs; r.scripts = c.scripts; r.tree = c.tree;
   if (typeof p.desc === 'string') r.desc = clean(p.desc, 400);
   r.community = normCommunity(p.community);
+  r.settings = normExperienceSettings(p.settings);
   const ks = v => Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string' && x.length <= 16))].slice(0, 10) : [];
   r.col = ks(p.col); r.inv = ks(p.inv); r.rev = Math.max(0, Math.floor(+p.rev || 0));   // соавторы, приглашения, версия сохранения
   if (typeof p.icon === 'string' && p.icon.length <= 2800000 && ICON_RE.test(p.icon)) { r.icon = p.icon; r.iconV = +p.iconV || 1 }
@@ -766,7 +798,7 @@ function versionInfo() {
 }
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json; charset=utf-8' };
 const SEC_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': "frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'", 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' };
+  'Content-Security-Policy': "frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'", 'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()' };
 let donationHealthCheckAt = 0;
 
 // ===================== DonationAlerts OAuth token storage =====================
@@ -1137,8 +1169,18 @@ function dropRoom(key) {
   const set = PLACE_ROOMS.get(mt.place); if (set) { set.delete(key); if (!set.size) PLACE_ROOMS.delete(mt.place) }
   if (mt.code) CODES.delete(mt.code);
 }
+
+function voiceBroadcast(roomId, event, data = {}, exclude = null) {
+  const set = rooms.get(roomId); if (!set) return;
+  for (const peer of set) if (peer !== exclude) send(peer, { t: 'voice', event, ...data });
+}
+function leaveVoice(ws) {
+  const roomId = ws.room; if (!ws.voiceActive) return;
+  ws.voiceActive = false;
+  if (roomId) voiceBroadcast(roomId, 'peer-left', { peer: ws.pid }, ws);
+}
 function leaveRoom(w) {
-  const id = w.room; if (!id) return; w.room = null; w.pres = null;
+  const id = w.room; if (!id) return; leaveVoice(w); w.room = null; w.pres = null;
   const S = rooms.get(id); if (!S) return; S.delete(w);
   if (S.size) dirtyRooms.add(id); else dropRoom(id);
 }
@@ -2510,6 +2552,77 @@ H['place.info'] = async (ws, m) => {
   if (m.desc !== undefined) p.desc = clean(m.desc, 400);
   p.updated = Date.now(); dirty('p', id); placesChanged(); return { name: p.name, desc: p.desc || '' };
 };
+H['place.settings.get'] = async (ws, m) => {
+  need(ws); rateUser(ws, 'psettingsget', 2, 10);
+  const id = strId(m.place), p = id && Object.hasOwn(DB.places, id) ? DB.places[id] : null;
+  if (!p) throw new Err('Плейс не найден.');
+  if (p.owner.toLowerCase() !== ws.u) throw new Err('Настройки опыта может просматривать только его разработчик.');
+  const settings = normExperienceSettings(p.settings);
+  if (!settings.name) settings.name = p.name;
+  if (!settings.description) settings.description = p.desc || '';
+  return { settings };
+};
+H['place.settings.set'] = async (ws, m) => {
+  need(ws); rateUser(ws, 'psettingsset', 0.2, 5);
+  const id = strId(m.place), p = id && Object.hasOwn(DB.places, id) ? DB.places[id] : null;
+  if (!p) throw new Err('Плейс не найден.');
+  if (p.owner.toLowerCase() !== ws.u) throw new Err('Менять настройки опыта может только его разработчик.');
+  const previousVoice = !!(p.settings && p.settings.communication && p.settings.communication.voice);
+  const settings = normExperienceSettings(m.settings);
+  if (!settings.name) settings.name = p.name;
+  p.name = clean(settings.name, 30) || p.name; settings.name = p.name;
+  p.desc = clean(settings.description, 400); p.settings = settings; p.updated = Date.now();
+  dirty('p', id); placesChanged();
+  const voiceEnabled = settings.communication.voice;
+  if (voiceEnabled !== previousVoice) {
+    for (const [roomId, meta] of RMETA) if (meta.place === id) {
+      voiceBroadcast(roomId, 'feature', { enabled: voiceEnabled });
+      if (!voiceEnabled) for (const peer of rooms.get(roomId) || []) peer.voiceActive = false;
+    }
+  }
+  return { settings };
+};
+H['voice.join'] = async ws => {
+  const account = need(ws); rateUser(ws, 'voicejoin', 0.5, 5);
+  if (!ws.room) throw new Err('Сначала войди в игровой сервер.');
+  const meta = RMETA.get(ws.room), place = meta && DB.places[meta.place];
+  if (!place) throw new Err('Плейс не найден.');
+  const enabled = !!(place.settings && place.settings.communication && place.settings.communication.voice);
+  const verified = !!(account.email && EMAILS.get(account.email) === ws.u);
+  if (!enabled || !verified) { ws.voiceActive = false; return { enabled, verified, peers: [] }; }
+  ws.voiceActive = true;
+  const peers = [...(rooms.get(ws.room) || [])].filter(peer => peer !== ws && peer.voiceActive && peer.u && DB.accounts[peer.u] && DB.accounts[peer.u].email && EMAILS.get(DB.accounts[peer.u].email) === peer.u).map(peer => peer.pid);
+  voiceBroadcast(ws.room, 'peer-ready', { peer: ws.pid }, ws);
+  return { enabled: true, verified: true, peers, iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+};
+H['voice.leave'] = async ws => { need(ws); leaveVoice(ws); return 1; };
+H['voice.signal'] = async (ws, m) => {
+  const account = need(ws);
+  if (!ws.room || !ws.voiceActive || !account.email || EMAILS.get(account.email) !== ws.u) throw new Err('Для голосового чата подтверди почту и подключись к нему.');
+  const meta = RMETA.get(ws.room), place = meta && DB.places[meta.place];
+  if (!place || !(place.settings && place.settings.communication && place.settings.communication.voice)) throw new Err('Разработчик выключил голосовой чат.');
+  rateUser(ws, 'voicesignal', 20, 40);
+  const targetId = typeof m.target === 'string' ? m.target : '';
+  if (!/^p\d{1,12}$/.test(targetId) || targetId === ws.pid) throw new Err('Неверный получатель голосового сигнала.');
+  const target = [...(rooms.get(ws.room) || [])].find(peer => peer.pid === targetId && peer.voiceActive && peer.u && DB.accounts[peer.u] && DB.accounts[peer.u].email && EMAILS.get(DB.accounts[peer.u].email) === peer.u);
+  if (!target) throw new Err('Игрок больше не подключён к голосовому чату.');
+  const input = m.signal; if (!input || typeof input !== 'object') throw new Err('Пустой голосовой сигнал.');
+  let signal;
+  if (input.description && typeof input.description === 'object') {
+    const d = input.description;
+    if (!['offer', 'answer'].includes(d.type) || typeof d.sdp !== 'string' || d.sdp.length > 28000) throw new Err('Некорректное SDP-описание.');
+    signal = { description: { type: d.type, sdp: d.sdp } };
+  } else if (Object.prototype.hasOwnProperty.call(input, 'candidate')) {
+    const c = input.candidate;
+    if (c === null) signal = { candidate: null };
+    else {
+      if (!c || typeof c !== 'object' || typeof c.candidate !== 'string' || c.candidate.length > 2500) throw new Err('Некорректный ICE-кандидат.');
+      signal = { candidate: { candidate: c.candidate, sdpMid: typeof c.sdpMid === 'string' ? c.sdpMid.slice(0, 64) : null, sdpMLineIndex: Number.isInteger(c.sdpMLineIndex) ? Math.max(0, Math.min(64, c.sdpMLineIndex)) : null, ...(typeof c.usernameFragment === 'string' ? { usernameFragment: c.usernameFragment.slice(0, 64) } : {}) } };
+    }
+  } else throw new Err('Неизвестный формат голосового сигнала.');
+  send(target, { t: 'voice', event: 'signal', from: ws.pid, signal }); return 1;
+};
+
 H['server.find'] = async (ws, m) => {
   need(ws); if (!take('find:' + ws.ip, 0.3, 8)) throw new Err('Слишком часто, подожди.');
   const k = typeof m.code === 'string' ? CODES.get(m.code.toUpperCase().replace(/[^A-Z0-9]/g, '')) : null, mt = k && RMETA.get(k);
@@ -2771,7 +2884,7 @@ H['admin.notify.broadcast'] = async (ws, m) => {
 const QUIET = new Set(['pres']);   // на эти сообщения ответ не нужен, если нет id
 wss.on('connection', ws => {
   totalConn++; ipConns.set(ws.ip, (ipConns.get(ws.ip) || 0) + 1);
-  ws.pid = 'p' + (++nPid); ws.u = null; ws.sh = null; ws.subs = false; ws.room = null; ws.pres = null; ws.alive = true; ws.born = Date.now(); ws.strikes = 0;
+  ws.pid = 'p' + (++nPid); ws.u = null; ws.sh = null; ws.subs = false; ws.room = null; ws.pres = null; ws.voiceActive = false; ws.alive = true; ws.born = Date.now(); ws.strikes = 0;
   ws.on('pong', () => { ws.alive = true });
   ws.on('error', () => { });
   ws.on('message', (raw, isBin) => {
