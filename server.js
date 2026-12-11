@@ -2672,7 +2672,7 @@ H.pres = async (ws, m) => {
   if (typeof d.x !== 'number' || typeof d.y !== 'number' || typeof d.z !== 'number' || typeof d.r !== 'number') return 0;   // null/строки не принимаем
   const x = d.x, y = d.y, z = d.z, r = d.r;
   if (![x, y, z, r].every(Number.isFinite) || Math.abs(x) > 1e4 || Math.abs(z) > 1e4 || y < -200 || y > 2000 || Math.abs(r) > 100) return 0;
-  ws.pres = { x, y, z, r, mv: !!d.mv, n: a.nick, e: presEq(a), w: BIN_TYPES.has(d.w) ? d.w : null };   // имя и одежда — из аккаунта
+  ws.pres = { x, y, z, r, mv: !!d.mv, n: a.nick, e: presEq(a), body: { rig: a.body && a.body.rig === 'f' ? 'f' : 'm', c: { ...(a.body && a.body.c || {}) } }, w: BIN_TYPES.has(d.w) ? d.w : null };   // имя, одежда и цвета тела — из аккаунта
   dirtyRooms.add(ws.room); return 1;
 };
 
