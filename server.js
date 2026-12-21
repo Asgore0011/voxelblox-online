@@ -1597,7 +1597,7 @@ function publicClip(id, clip, ws) {
   const likes = Array.isArray(clip.likes) ? clip.likes : [];
   const comments = Array.isArray(clip.comments) ? clip.comments : [];
   return {
-    id, caption: clip.caption || '', author: clip.owner, created: clip.created,
+    id, caption: clip.caption || '', author: clip.owner, authorId: ownerKey, created: clip.created,
     video: '/clip/' + id, likes: likes.length, liked: likes.includes(ws.u),
     comments: comments.length, following: following.includes(ownerKey), mine: ownerKey === ws.u
   };
