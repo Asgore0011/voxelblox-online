@@ -15,18 +15,18 @@ assert.equal(first.st, 1000);
 
 const normal = createMotionSnapshot({ x: 1, y: 0, z: 0, r: 0.1, mv: false, vx: 9999, g: true }, first, 1100);
 assert.ok(normal);
-assert.ok(Math.abs(normal.x - 1) < 1e-9);
-assert.ok(Math.abs(normal.vx - 10) < 1e-9);
+assert.ok(Math.abs(normal.x - 0.9) < 1e-9);
+assert.ok(Math.abs(normal.vx - 9) < 1e-9);
 assert.equal(normal.mv, true);
 assert.equal(normal.g, true);
 assert.equal(normal.j, false);
 
 const teleport = createMotionSnapshot({ x: 1000, y: 1000, z: 1000, r: 0 }, normal, 1200);
 assert.ok(teleport);
-assert.ok(Math.hypot(teleport.x - normal.x, teleport.z - normal.z) <= 3.600001);
-assert.ok(Math.abs(teleport.y - normal.y) <= 6.000001);
-assert.ok(Math.hypot(teleport.vx, teleport.vz) <= 36.0001);
-assert.ok(Math.abs(teleport.vy) <= 60.0001);
+assert.ok(Math.hypot(teleport.x - normal.x, teleport.z - normal.z) <= 0.900001);
+assert.ok(Math.abs(teleport.y - normal.y) <= 2.400001);
+assert.ok(Math.hypot(teleport.vx, teleport.vz) <= 9.0001);
+assert.ok(Math.abs(teleport.vy) <= 24.0001);
 
 const jump = createMotionSnapshot({ x: teleport.x, y: teleport.y + 3, z: teleport.z, r: 0, g: false }, teleport, 1300);
 assert.ok(jump);
@@ -35,7 +35,7 @@ assert.equal(jump.g, false);
 
 const stale = createMotionSnapshot({ x: jump.x + 100, y: jump.y, z: jump.z, r: 0 }, jump, 9000);
 assert.ok(stale);
-assert.ok(Math.abs(stale.x - jump.x) <= 54.000001);
+assert.ok(Math.abs(stale.x - jump.x) <= 13.500001);
 
 // Two capsule bases at the same height cannot occupy the same horizontal space.
 const moverPrevious = { x: -0.2, y: 0, z: 0, st: 2000 };
@@ -46,7 +46,7 @@ const corrected = resolvePeerCapsuleCollisions(
   'p11'
 );
 assert.ok(Math.hypot(corrected.x - 0.35, corrected.z) >= MIN_PEER_DISTANCE - 1e-6);
-assert.ok(Math.hypot(corrected.vx, corrected.vz) <= 36.0001);
+assert.ok(Math.hypot(corrected.vx, corrected.vz) <= 9.0001);
 
 // Players on vertically separated floors should not push each other.
 const upper = createMotionSnapshot({ x: 0.1, y: 3, z: 0, r: 0 }, null, 2200);
