@@ -13,4 +13,5 @@ jobs:
         with:
           node-version: '22'
       - run: node --check server.js
+      - run: node room-physics.test.js
       - run: node -e "const p=require('./package.json'); if (!p.scripts || p.scripts.start !== 'node server.js') process.exit(1)"
