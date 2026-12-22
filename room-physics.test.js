@@ -18,8 +18,20 @@ assert.ok(normal);
 assert.ok(Math.abs(normal.x - 0.9) < 1e-9);
 assert.ok(Math.abs(normal.vx - 9) < 1e-9);
 assert.equal(normal.mv, true);
-assert.equal(normal.g, true);
+// The client says grounded, but the prior accepted snapshot was not supported.
+assert.equal(normal.g, false);
 assert.equal(normal.j, false);
+
+// A client cannot spoof grounded in mid-air and use that claim to start a jump.
+const spoofedGround = createMotionSnapshot(
+  { x: 0, y: 2, z: 0, r: 0, g: true, j: false }, airborneBeforeJump, 1325
+);
+assert.equal(spoofedGround.g, false);
+const spoofedJump = createMotionSnapshot(
+  { x: 0, y: 2.8, z: 0, r: 0, g: false, j: true }, spoofedGround, 1375
+);
+assert.equal(spoofedJump.y, 2);
+assert.equal(spoofedJump.ja, false);
 
 const teleport = createMotionSnapshot({ x: 1000, y: 1000, z: 1000, r: 0 }, normal, 1200);
 assert.ok(teleport);
@@ -56,10 +68,13 @@ const continuedJump = createMotionSnapshot(
 assert.ok(continuedJump.y > approvedJump.y);
 assert.equal(continuedJump.ja, true);
 
-const jump = createMotionSnapshot({ x: teleport.x, y: teleport.y + 3, z: teleport.z, r: 0, g: false }, teleport, 1300);
-assert.ok(jump);
-assert.equal(jump.j, true);
-assert.equal(jump.g, false);
+const ungroundedJump = createMotionSnapshot(
+  { x: teleport.x, y: teleport.y + 3, z: teleport.z, r: 0, g: false, j: true },
+  teleport, 1300
+);
+assert.ok(ungroundedJump);
+assert.equal(ungroundedJump.y, teleport.y);
+assert.equal(ungroundedJump.ja, false);
 
 const stale = createMotionSnapshot({ x: jump.x + 100, y: jump.y, z: jump.z, r: 0 }, jump, 9000);
 assert.ok(stale);
@@ -226,6 +241,23 @@ const capped = resolvePlaceGeometry(
 );
 assert.equal(capped.x, 0);
 assert.equal(capped.vx, 0);
+
+// The server refuses to mark a client as grounded after leaving the last
+// authoritative support face, even when the client continues to send g=true.
+const ledgePlace = {
+  rev: 1, updated: 1,
+  objs: JSON.stringify([{ id: 'ledge', t: 'plate', p: [0, 0, 0], r: [0, 0, 0], s: [2, 1, 2] }])
+};
+const onLedge = resolvePlaceGeometry(
+  { x: 0.2, y: 0.512, z: 0, vx: 0, vy: 0, vz: 0, g: true, j: false, ja: false, st: 3950, c: false },
+  null, ledgePlace
+);
+assert.equal(onLedge.g, true);
+const walkedOff = resolvePlaceGeometry(
+  { x: 2, y: 0.512, z: 0, vx: 1, vy: 0, vz: 0, g: true, j: false, ja: false, st: 3960, c: false },
+  onLedge, ledgePlace
+);
+assert.equal(walkedOff.g, false);
 
 const landingPrevious = { x: 0, y: 1.0, z: 0, st: 4000, c: false };
 const landingAttempt = { x: 0, y: -0.4, z: 0, vx: 0, vy: -8, vz: 0,
