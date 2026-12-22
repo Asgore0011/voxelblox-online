@@ -6,6 +6,7 @@ const MIN_SAMPLE_SECONDS = 0.05;
 const MAX_SAMPLE_SECONDS = 1.5;
 const PLAYER_RADIUS = 0.30;
 const PLAYER_HEIGHT = 1.80;
+const CROUCHING_PLAYER_HEIGHT = 1.20;
 const MIN_PEER_DISTANCE = PLAYER_RADIUS * 2 + 0.02;
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -85,7 +86,9 @@ function resolvePeerCapsuleCollisions(snapshot, previous, peers, localId = '') {
       if (!peer || peer.pid === localId || !peer.pres) continue;
       const other = peer.pres;
       if (![other.x, other.y, other.z].every(Number.isFinite)) continue;
-      const verticalOverlap = y < other.y + PLAYER_HEIGHT && y + PLAYER_HEIGHT > other.y;
+      const localHeight = snapshot.c === true ? CROUCHING_PLAYER_HEIGHT : PLAYER_HEIGHT;
+      const peerHeight = other.c === true ? CROUCHING_PLAYER_HEIGHT : PLAYER_HEIGHT;
+      const verticalOverlap = y < other.y + peerHeight && y + localHeight > other.y;
       if (!verticalOverlap) continue;
 
       let dx = x - other.x, dz = z - other.z;
