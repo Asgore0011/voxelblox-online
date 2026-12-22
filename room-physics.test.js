@@ -107,9 +107,13 @@ const platformPlace = {
   objs: JSON.stringify([{ id: 'floor', t: 'plate', p: [0, 0, 0], r: [0, 0, 0], s: [8, 1, 8] }])
 };
 const standingOnFloor = { x: 0, y: 0.5, z: 0, r: 0, vx: 0, vy: 0, vz: 0, mv: false, st: 3200, c: false };
-const floorResult = resolvePlaceGeometry({ ...standingOnFloor }, null, platformPlace);
+const floorResult = resolvePlaceGeometry({ ...standingOnFloor, g: false, j: false }, null, platformPlace);
 assert.equal(floorResult.x, 0);
 assert.equal(floorResult.z, 0);
+assert.equal(floorResult.g, true);
+assert.equal(floorResult.j, false);
+assert.equal(floorResult.vy, 0);
+assert.ok(Math.abs(floorResult.y - 0.512) < 1e-6);
 
 // A crouching avatar can pass under a low part that blocks a standing avatar.
 const lowLintel = {
