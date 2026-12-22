@@ -25,6 +25,7 @@ else process.env.STORAGE = process.env.STORAGE || 'json';
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), net = require('net'), tls = require('tls');
 const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolveRoomMotion, validPosition } = require('./room-physics');
 const { getIceServers } = require('./voice-ice');
+const { createNetworkTelemetry, createPingPayload, recordPong, networkSnapshot } = require('./network-telemetry');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
 
@@ -1162,7 +1163,12 @@ function placesChanged() {
 // --- комнаты ---
 function roomPeers(id) {
   const S = rooms.get(id); if (!S) return [];
-  return [...S].filter(w => w.pres).map(w => ({ peer: w.pid, presence: w.pres }));
+  const now = Date.now();
+  return [...S].filter(w => w.pres).map(w => ({
+    peer: w.pid,
+    presence: w.pres,
+    network: networkSnapshot(w.network, now)
+  }));
 }
 setInterval(() => {   // не чаще 10 раз в секунду на комнату
   for (const id of dirtyRooms) { const S = rooms.get(id); if (!S) continue; const msg = JSON.stringify({ t: 'peers', peers: roomPeers(id) }); for (const w of S) send(w, msg) }
@@ -2916,8 +2922,13 @@ H['admin.notify.broadcast'] = async (ws, m) => {
 const QUIET = new Set(['pres']);   // на эти сообщения ответ не нужен, если нет id
 wss.on('connection', ws => {
   totalConn++; ipConns.set(ws.ip, (ipConns.get(ws.ip) || 0) + 1);
-  ws.pid = 'p' + (++nPid); ws.u = null; ws.sh = null; ws.subs = false; ws.room = null; ws.pres = null; ws.voiceActive = false; ws.alive = true; ws.born = Date.now(); ws.strikes = 0;
-  ws.on('pong', () => { ws.alive = true });
+  ws.pid = 'p' + (++nPid); ws.u = null; ws.sh = null; ws.subs = false; ws.room = null; ws.pres = null; ws.voiceActive = false; ws.alive = true; ws.network = createNetworkTelemetry(); ws.born = Date.now(); ws.strikes = 0;
+  ws.on('pong', data => {
+    ws.alive = true;
+    recordPong(ws.network, data, Date.now());
+    // Refresh room snapshots so peers can display live connection quality.
+    if (ws.room) dirtyRooms.add(ws.room);
+  });
   ws.on('error', () => { });
   ws.on('message', (raw, isBin) => {
     ws.alive = true;
@@ -2965,7 +2976,7 @@ setInterval(() => {   // убираем «мёртвые» соединения
   for (const ws of wss.clients) {
     if (!ws.alive) { ws.terminate(); continue }
     if (!ws.u && now - ws.born > 10 * 60e3) { ws.close(1000, 'idle'); continue }
-    ws.alive = false; try { ws.ping() } catch { }
+    ws.alive = false; try { ws.ping(createPingPayload(now)) } catch { }
   }
 }, 30e3).unref();
 
