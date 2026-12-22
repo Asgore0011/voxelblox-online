@@ -19,10 +19,12 @@ else process.env.STORAGE = process.env.STORAGE || 'json';
 //
 // Переменные окружения: PORT, DATA_DIR, TRUST_PROXY (число прокси перед сервером), REQUIRE_HTTPS=1,
 //   ALLOWED_ORIGINS (через запятую, если игра открывается с другого домена), MAX_ROOM, MAX_CONN, MAX_CONN_IP.
+//   WebRTC ICE: WEBRTC_ICE_SERVERS — JSON-массив STUN/TURN серверов с опциональными username/credential.
 //   Почта (привязка e-mail и восстановление пароля): SMTP_HOST, SMTP_PORT (465 или 587), SMTP_USER, SMTP_PASS, SMTP_FROM.
 //   Без SMTP_HOST коды из писем печатаются в консоль сервера (удобно для локальной игры).
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), net = require('net'), tls = require('tls');
 const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolveRoomMotion, validPosition } = require('./room-physics');
+const { getIceServers } = require('./voice-ice');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
 
@@ -2596,7 +2598,7 @@ H['voice.join'] = async ws => {
   ws.voiceActive = true;
   const peers = [...(rooms.get(ws.room) || [])].filter(peer => peer !== ws && peer.voiceActive && peer.u && DB.accounts[peer.u] && DB.accounts[peer.u].email && EMAILS.get(DB.accounts[peer.u].email) === peer.u).map(peer => peer.pid);
   voiceBroadcast(ws.room, 'peer-ready', { peer: ws.pid }, ws);
-  return { enabled: true, verified: true, peers, iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+  return { enabled: true, verified: true, peers, iceServers: getIceServers() };
 };
 H['voice.leave'] = async ws => { need(ws); leaveVoice(ws); return 1; };
 H['voice.signal'] = async (ws, m) => {
