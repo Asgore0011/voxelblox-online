@@ -45,28 +45,37 @@ function createMotionSnapshot(data, previous, now = Date.now()) {
     vx = (x - previous.x) / dt;
     vy = (y - previous.y) / dt;
 
-    // A new upward impulse is accepted only from the last server-accepted
-    // grounded snapshot. Older clients without a jump field remain supported,
-    // but an explicit false jump input cannot start a jump.
+    const groundedBefore = previous.g === true;
+    const jumpRequested = data.j === true;
+    const legacyClient = typeof data.j !== 'boolean';
+
+    // Consume a jump press from the last server-accepted grounded frame. This
+    // also handles the input frame before vertical displacement becomes visible.
+    if (groundedBefore && !previous.ja && jumpRequested) jumpActive = true;
+
+    // Legacy clients may omit the jump bit, but upward motion is still allowed
+    // only when the previous server snapshot was grounded.
     if (!jumpActive && vy > 0.5) {
-      const groundedBefore = previous.g === true;
-      const jumpRequested = data.j === true;
-      const legacyClient = typeof data.j !== 'boolean';
-      if (groundedBefore && (jumpRequested || legacyClient)) {
+      if (groundedBefore && legacyClient) {
         jumpActive = true;
       } else {
         y = previous.y;
         vy = 0;
       }
     }
-    // A jump remains active after the button is released; it ends only when
-    // the server accepts a grounded landing/support contact.
+    // A jump remains active after the button is released; only a server-verified
+    // support contact can end the airborne arc.
     if (previous.ja === true) jumpActive = true;
 
     vz = (z - previous.z) / dt;
   }
 
-  const groundedHint = data.g === true && Math.abs(vy) < 0.5;
+  // A client cannot manufacture a grounded state by sending g=true while
+  // airborne. Grounded is carried forward only from the last server-accepted
+  // support state; resolvePlaceGeometry below independently verifies support
+  // against the saved Studio collision geometry.
+  const groundedHint = !!(previous && previous.g === true && data.g === true &&
+    Math.abs(vy) < 0.5 && data.j !== true);
   if (groundedHint && vy <= 0.5 && data.j !== true) jumpActive = false;
 
   return {
@@ -238,14 +247,23 @@ function placeColliders(place) {
  * normal horizontal movement budget, preventing a correction from becoming a teleport.
  */
 function resolvePlaceGeometry(snapshot, previous, place) {
-  if (!snapshot || !place || typeof place !== 'object') return snapshot;
+  if (!snapshot) return snapshot;
+  if (!place || typeof place !== 'object') {
+    // Without authoritative geometry there is no server proof of support.
+    if (snapshot.g === true) snapshot.g = false;
+    return snapshot;
+  }
   const colliders = placeColliders(place);
-  if (!colliders.length) return snapshot;
+  if (!colliders.length) {
+    if (snapshot.g === true) snapshot.g = false;
+    return snapshot;
+  }
 
   let x = snapshot.x, y = snapshot.y, z = snapshot.z;
   const height = snapshot.c === true ? CROUCHING_PLAYER_HEIGHT : PLAYER_HEIGHT;
   const previousHeight = previous && previous.c === true ? CROUCHING_PLAYER_HEIGHT : PLAYER_HEIGHT;
   let corrected = false;
+  let hasSupport = false;
 
   for (let pass = 0; pass < 4; pass++) {
     let moved = false;
@@ -253,11 +271,15 @@ function resolvePlaceGeometry(snapshot, previous, place) {
       const closestX = clamp(x, box.minX, box.maxX);
       const closestZ = clamp(z, box.minZ, box.maxZ);
       let dx = x - closestX, dz = z - closestZ;
-      if (Math.hypot(dx, dz) >= PLAYER_RADIUS) continue;
+      const horizontalGap = Math.hypot(dx, dz);
+      if (horizontalGap >= PLAYER_RADIUS) continue;
 
       // A near-zero vertical gap to a supporting face is server-grounded even
-      // if a client sends a stale/false grounded hint.
+      // if a client sends a stale/false hint. Remember support for the final
+      // grounded-state validation too, so walking off an edge clears grounded.
       const supportY = box.maxY + COLLISION_EPSILON;
+      if (Math.abs(y - supportY) <= 0.06 && horizontalGap <= PLAYER_RADIUS &&
+          (snapshot.vy || 0) <= 0.5) hasSupport = true;
       if (Math.abs(y - supportY) <= 0.06 && (snapshot.vy || 0) <= 0.5) {
         const supportChanged = Math.abs(y - supportY) > 0.001 ||
           (snapshot.vy || 0) !== 0 || snapshot.g !== true || snapshot.j === true;
@@ -328,6 +350,11 @@ function resolvePlaceGeometry(snapshot, previous, place) {
     if (!moved) break;
   }
 
+  if (snapshot.g === true && !hasSupport && (snapshot.vy || 0) <= 0.5) {
+    snapshot.g = false;
+    if (snapshot.ja !== true) snapshot.j = false;
+    corrected = true;
+  }
   if (!corrected) return snapshot;
   if (previous && Number.isFinite(previous.x) && Number.isFinite(previous.z) &&
       Number.isFinite(previous.st) && Number.isFinite(snapshot.st)) {
