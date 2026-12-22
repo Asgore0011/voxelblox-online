@@ -22,7 +22,7 @@ else process.env.STORAGE = process.env.STORAGE || 'json';
 //   Почта (привязка e-mail и восстановление пароля): SMTP_HOST, SMTP_PORT (465 или 587), SMTP_USER, SMTP_PASS, SMTP_FROM.
 //   Без SMTP_HOST коды из писем печатаются в консоль сервера (удобно для локальной игры).
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), net = require('net'), tls = require('tls');
-const { createMotionSnapshot, resolvePeerCapsuleCollisions, resolvePlaceGeometry, validPosition } = require('./room-physics');
+const { createMotionSnapshot, resolveRoomMotion, validPosition } = require('./room-physics');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
 
@@ -2679,14 +2679,12 @@ H.pres = async (ws, m) => {
   if (!motion) return 0;
   const roomMeta = RMETA.get(ws.room);
   const place = roomMeta ? DB.places[roomMeta.place] : null;
-  // Saved Studio parts are authoritative static geometry. Resolve once before and
-  // once after peer separation so player-vs-player pushes cannot enter a wall.
-  const mapResolved = resolvePlaceGeometry(motion, ws.pres, place);
+  // Resolve saved Studio geometry, player capsules and the geometry again after
+  // peer separation so simultaneous corrections cannot push the owner into a part.
   const peers = [...(rooms.get(ws.room) || [])]
     .filter(peer => peer !== ws && peer.pres)
     .map(peer => ({ pid: peer.pid, pres: peer.pres }));
-  const separated = resolvePeerCapsuleCollisions(mapResolved, ws.pres, peers, ws.pid);
-  const accepted = resolvePlaceGeometry(separated, ws.pres, place);
+  const accepted = resolveRoomMotion(motion, ws.pres, place, peers, ws.pid);
   ws.pres = {
     ...accepted,
     n: a.nick,
