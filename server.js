@@ -22,7 +22,7 @@ else process.env.STORAGE = process.env.STORAGE || 'json';
 //   Почта (привязка e-mail и восстановление пароля): SMTP_HOST, SMTP_PORT (465 или 587), SMTP_USER, SMTP_PASS, SMTP_FROM.
 //   Без SMTP_HOST коды из писем печатаются в консоль сервера (удобно для локальной игры).
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), net = require('net'), tls = require('tls');
-const { createMotionSnapshot, resolveRoomMotion, validPosition } = require('./room-physics');
+const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolveRoomMotion, validPosition } = require('./room-physics');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
 
@@ -1109,6 +1109,8 @@ const rooms = new Map();            // ключ сервера 'плейс|ин�
 const RMETA = new Map(), PLACE_ROOMS = new Map(), CODES = new Map();   // метаданные серверов, серверы по плейсу, коды частных серверов
 const CODE_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const dirtyRooms = new Set();
+const reconnectSnapshots = new Map();
+const RECONNECT_GRACE_MS = 12000;
 const ipConns = new Map();
 const playSeen = new Map();
 let nPid = 0, totalConn = 0;
@@ -2634,6 +2636,9 @@ H['server.find'] = async (ws, m) => {
 H.join = async (ws, m) => {
   need(ws); rateUser(ws, 'join', 1, 5);
   const id = strId(m.room); if (!id || !Object.hasOwn(DB.places, id)) throw new Err('Плейс не найден.');
+  const reconnectRecord = reconnectSnapshots.get(ws.u);
+  const reconnect = restoreReconnectSnapshot(reconnectRecord, id, Date.now());
+  const autoJoin = !(typeof m.friend === 'string' && m.friend) && !m.code && !(typeof m.inst === 'string' && m.inst) && m.priv !== true;
   const want = typeof m.code === 'string' && m.code ? m.code.toUpperCase().replace(/[^A-Z0-9]/g, '') : null;
   if (want && !take('code:' + ws.ip, 0.5, 10)) throw new Err('Слишком много попыток, подожди.');
   let fkey = null;                                       // вход к другу: через его профиль или приглашение
@@ -2658,9 +2663,14 @@ H.join = async (ws, m) => {
     for (const k of PLACE_ROOMS.get(id) || []) { const n = rooms.get(k).size; if (!RMETA.get(k).priv && n < MAX_ROOM && (!best || n > best[1])) best = [k, n] }
     key = best ? best[0] : mkRoom(id, false);
   }
+  if (autoJoin && reconnect && reconnectRecord && rooms.has(reconnectRecord.roomId)) {
+    const savedMeta = RMETA.get(reconnectRecord.roomId);
+    const savedRoom = rooms.get(reconnectRecord.roomId);
+    if (savedMeta && savedMeta.place === id && savedRoom && savedRoom.size < MAX_ROOM) key = reconnectRecord.roomId;
+  }
   let S = rooms.get(key);
   if (S.size >= MAX_ROOM) { if (!S.size) dropRoom(key); throw new Err('Сервер заполнен (макс. ' + MAX_ROOM + ' игроков).', 'full') }
-  S.add(ws); ws.room = key; ws.pres = null; dirtyRooms.add(key);
+  S.add(ws); ws.room = key; ws.pres = autoJoin ? reconnect : null; reconnectSnapshots.delete(ws.u); dirtyRooms.add(key);
   const mt = RMETA.get(key);
   return { pid: ws.pid, inst: mt.inst, priv: mt.priv, code: mt.code };
 };
@@ -2926,6 +2936,20 @@ wss.on('connection', ws => {
   });
   ws.on('close', () => {
     totalConn--; const n = (ipConns.get(ws.ip) || 1) - 1; if (n > 0) ipConns.set(ws.ip, n); else ipConns.delete(ws.ip);
+    if (ws.room && ws.u && ws.pres) {
+      const roomMeta = RMETA.get(ws.room);
+      const duplicateActiveSocket = [...wss.clients].some(peer =>
+        peer !== ws && peer.u === ws.u && peer.room === ws.room && peer.readyState === 1);
+      if (roomMeta && !duplicateActiveSocket) {
+        const saved = createReconnectSnapshot(ws.room, roomMeta.place, ws.pres, Date.now(), RECONNECT_GRACE_MS);
+        if (saved) {
+          reconnectSnapshots.set(ws.u, saved);
+          setTimeout(() => {
+            if (reconnectSnapshots.get(ws.u) === saved) reconnectSnapshots.delete(ws.u);
+          }, RECONNECT_GRACE_MS + 50).unref();
+        }
+      }
+    }
     leaveRoom(ws);
   });
 });
