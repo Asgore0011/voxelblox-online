@@ -24,9 +24,9 @@ assert.equal(normal.j, false);
 const teleport = createMotionSnapshot({ x: 1000, y: 1000, z: 1000, r: 0 }, normal, 1200);
 assert.ok(teleport);
 assert.ok(Math.hypot(teleport.x - normal.x, teleport.z - normal.z) <= 0.900001);
-assert.ok(Math.abs(teleport.y - normal.y) <= 2.400001);
+assert.ok(Math.abs(teleport.y - normal.y) <= 1.000001);
 assert.ok(Math.hypot(teleport.vx, teleport.vz) <= 9.0001);
-assert.ok(Math.abs(teleport.vy) <= 24.0001);
+assert.ok(Math.abs(teleport.vy) <= 10.0001);
 
 const jump = createMotionSnapshot({ x: teleport.x, y: teleport.y + 3, z: teleport.z, r: 0, g: false }, teleport, 1300);
 assert.ok(jump);
