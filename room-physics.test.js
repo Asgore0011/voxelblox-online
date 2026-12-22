@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { createMotionSnapshot, resolvePeerCapsuleCollisions, validPosition, MIN_PEER_DISTANCE } = require('./room-physics');
+const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolvePeerCapsuleCollisions, validPosition, MIN_PEER_DISTANCE } = require('./room-physics');
 
 assert.equal(validPosition({ x: 0, y: 0, z: 0, r: 0 }), true);
 assert.equal(validPosition({ x: Infinity, y: 0, z: 0, r: 0 }), false);
@@ -267,4 +267,24 @@ const combined = resolveRoomMotion(
 // The peer pushes toward the barrier, but the final map pass keeps the owner out of it.
 assert.ok(combined.x <= 0.20);
 assert.ok(Math.abs(combined.vx) <= 9.0001);
+// Reconnect recovery restores only the same place and only inside the grace window.
+// Stale momentum/ground/jump state is cleared to prevent a reconnect teleport.
+const disconnectedPresence = { x: 4, y: 1.8, z: -2, r: 0.4, vx: 6, vy: 3, vz: -1,
+  mv: true, g: true, j: true, ja: true, c: false, st: 5000 };
+const reconnectSnapshot = createReconnectSnapshot('place-1|room-a', 'place-1',
+  disconnectedPresence, 5000, 12000);
+assert.ok(reconnectSnapshot);
+const recoveredPresence = restoreReconnectSnapshot(reconnectSnapshot, 'place-1', 9000);
+assert.ok(recoveredPresence);
+assert.equal(recoveredPresence.x, 4);
+assert.equal(recoveredPresence.y, 1.8);
+assert.equal(recoveredPresence.vx, 0);
+assert.equal(recoveredPresence.vy, 0);
+assert.equal(recoveredPresence.vz, 0);
+assert.equal(recoveredPresence.g, false);
+assert.equal(recoveredPresence.ja, false);
+assert.equal(recoveredPresence.st, 9000);
+assert.equal(restoreReconnectSnapshot(reconnectSnapshot, 'another-place', 9000), null);
+assert.equal(restoreReconnectSnapshot(reconnectSnapshot, 'place-1', 17001), null);
+
 console.log('Server room physics validation tests passed');
