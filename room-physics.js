@@ -131,9 +131,144 @@ function resolvePeerCapsuleCollisions(snapshot, previous, peers, localId = '') {
   return snapshot;
 }
 
+
+const PLACE_COLLIDER_CACHE = new WeakMap();
+const MAX_PLACE_COLLIDERS = 8192;
+const COLLIDABLE_TYPES = new Set(['cube', 'plate', 'sphere', 'cyl', 'cone', 'model']);
+const COLLISION_EPSILON = 0.012;
+
+function placeColliders(place) {
+  if (!place || typeof place !== 'object') return [];
+  const raw = place.objs;
+  const signature = String(place.rev || 0) + ':' + String(place.updated || 0) + ':' +
+    (typeof raw === 'string' ? raw.length : Array.isArray(raw) ? raw.length : 0);
+  const cached = PLACE_COLLIDER_CACHE.get(place);
+  if (cached && cached.signature === signature) return cached.colliders;
+
+  let objects = [];
+  try {
+    objects = Array.isArray(raw) ? raw : typeof raw === 'string' ? JSON.parse(raw) : [];
+  } catch {
+    objects = [];
+  }
+  const colliders = [];
+  if (Array.isArray(objects)) {
+    for (const object of objects) {
+      if (colliders.length >= MAX_PLACE_COLLIDERS) break;
+      if (!object || typeof object !== 'object' || !COLLIDABLE_TYPES.has(object.t)) continue;
+      const position = object.p, size = object.s;
+      if (!Array.isArray(position) || !Array.isArray(size) ||
+          position.length < 3 || size.length < 3) continue;
+      const [x, y, z] = position.map(Number);
+      const [sx, sy, sz] = size.map(Number);
+      if (![x, y, z, sx, sy, sz].every(Number.isFinite) ||
+          Math.abs(x) > 5000 || Math.abs(y) > 5000 || Math.abs(z) > 5000 ||
+          sx <= 0 || sy <= 0 || sz <= 0 || sx > 1000 || sy > 1000 || sz > 1000) continue;
+      const rotation = Array.isArray(object.r) ? object.r : [0, 0, 0];
+      const rx = clamp((Number(rotation[0]) || 0) * Math.PI / 180, -Math.PI * 20, Math.PI * 20);
+      const ry = clamp((Number(rotation[1]) || 0) * Math.PI / 180, -Math.PI * 20, Math.PI * 20);
+      const rz = clamp((Number(rotation[2]) || 0) * Math.PI / 180, -Math.PI * 20, Math.PI * 20);
+      const cx = Math.cos(rx), sxr = Math.sin(rx);
+      const cy = Math.cos(ry), syr = Math.sin(ry);
+      const cz = Math.cos(rz), szr = Math.sin(rz);
+
+      // Rz * Ry * Rx; use the resulting world-space AABB so pitched/rolled Studio parts
+      // remain solid rather than letting players pass through their rotated corners.
+      const m00 = cz * cy;
+      const m01 = cz * syr * sxr - szr * cx;
+      const m02 = cz * syr * cx + szr * sxr;
+      const m10 = szr * cy;
+      const m11 = szr * syr * sxr + cz * cx;
+      const m12 = szr * syr * cx - cz * sxr;
+      const m20 = -syr;
+      const m21 = cy * sxr;
+      const m22 = cy * cx;
+      const hx = Math.abs(m00) * sx * 0.5 + Math.abs(m01) * sy * 0.5 + Math.abs(m02) * sz * 0.5;
+      const hy = Math.abs(m10) * sx * 0.5 + Math.abs(m11) * sy * 0.5 + Math.abs(m12) * sz * 0.5;
+      const hz = Math.abs(m20) * sx * 0.5 + Math.abs(m21) * sy * 0.5 + Math.abs(m22) * sz * 0.5;
+      colliders.push({ minX: x - hx, maxX: x + hx, minY: y - hy, maxY: y + hy,
+        minZ: z - hz, maxZ: z + hz });
+    }
+  }
+  PLACE_COLLIDER_CACHE.set(place, { signature, colliders });
+  return colliders;
+}
+
+/**
+ * Resolve the local player's upright capsule against the saved place's part geometry.
+ * Studio transforms are treated as conservative world-space AABBs after full Euler rotation.
+ * The previous accepted position is retained when a geometry correction would exceed the
+ * normal horizontal movement budget, preventing a correction from becoming a teleport.
+ */
+function resolvePlaceGeometry(snapshot, previous, place) {
+  if (!snapshot || !place || typeof place !== 'object') return snapshot;
+  const colliders = placeColliders(place);
+  if (!colliders.length) return snapshot;
+
+  let x = snapshot.x, z = snapshot.z;
+  const y = snapshot.y;
+  const height = snapshot.c === true ? CROUCHING_PLAYER_HEIGHT : PLAYER_HEIGHT;
+  let corrected = false;
+
+  for (let pass = 0; pass < 4; pass++) {
+    let moved = false;
+    for (const box of colliders) {
+      // Touching a top face is valid grounding; only resolve side/embedded overlap.
+      if (y >= box.maxY - 0.03 || y + height <= box.minY + 0.001) continue;
+      if (x + PLAYER_RADIUS <= box.minX || x - PLAYER_RADIUS >= box.maxX ||
+          z + PLAYER_RADIUS <= box.minZ || z - PLAYER_RADIUS >= box.maxZ) continue;
+
+      const closestX = clamp(x, box.minX, box.maxX);
+      const closestZ = clamp(z, box.minZ, box.maxZ);
+      let dx = x - closestX, dz = z - closestZ;
+      const distance = Math.hypot(dx, dz);
+      if (distance >= PLAYER_RADIUS) continue;
+
+      if (distance > 1e-6) {
+        const push = PLAYER_RADIUS - distance + COLLISION_EPSILON;
+        x += dx / distance * push;
+        z += dz / distance * push;
+      } else {
+        // The player's centre is inside the box. Move out through its nearest face.
+        const choices = [
+          { distance: x - box.minX + PLAYER_RADIUS + COLLISION_EPSILON, axis: 'x', value: box.minX - PLAYER_RADIUS - COLLISION_EPSILON },
+          { distance: box.maxX - x + PLAYER_RADIUS + COLLISION_EPSILON, axis: 'x', value: box.maxX + PLAYER_RADIUS + COLLISION_EPSILON },
+          { distance: z - box.minZ + PLAYER_RADIUS + COLLISION_EPSILON, axis: 'z', value: box.minZ - PLAYER_RADIUS - COLLISION_EPSILON },
+          { distance: box.maxZ - z + PLAYER_RADIUS + COLLISION_EPSILON, axis: 'z', value: box.maxZ + PLAYER_RADIUS + COLLISION_EPSILON }
+        ];
+        choices.sort((a, b) => a.distance - b.distance);
+        if (choices[0].axis === 'x') x = choices[0].value;
+        else z = choices[0].value;
+      }
+      moved = true;
+      corrected = true;
+    }
+    if (!moved) break;
+  }
+
+  if (!corrected) return snapshot;
+  if (previous && Number.isFinite(previous.x) && Number.isFinite(previous.z) &&
+      Number.isFinite(previous.st) && Number.isFinite(snapshot.st)) {
+    const dt = clamp((snapshot.st - previous.st) / 1000, MIN_SAMPLE_SECONDS, MAX_SAMPLE_SECONDS);
+    const distance = Math.hypot(x - previous.x, z - previous.z);
+    if (distance > MAX_HORIZONTAL_SPEED * dt) {
+      // Previous position was already server-accepted; stop at it rather than clipping through.
+      x = previous.x;
+      z = previous.z;
+    }
+    snapshot.vx = (x - previous.x) / dt;
+    snapshot.vz = (z - previous.z) / dt;
+  }
+  snapshot.x = x;
+  snapshot.z = z;
+  snapshot.mv = Math.hypot(snapshot.vx || 0, snapshot.vz || 0) > 0.25;
+  return snapshot;
+}
+
 module.exports = {
   createMotionSnapshot,
   resolvePeerCapsuleCollisions,
+  resolvePlaceGeometry,
   validPosition,
   PLAYER_RADIUS,
   PLAYER_HEIGHT,
