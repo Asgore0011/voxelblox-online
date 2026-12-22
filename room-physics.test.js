@@ -176,4 +176,27 @@ const capped = resolvePlaceGeometry(
 );
 assert.equal(capped.x, 0);
 assert.equal(capped.vx, 0);
+
+const landingPrevious = { x: 0, y: 1.0, z: 0, st: 4000, c: false };
+const landingAttempt = { x: 0, y: -0.4, z: 0, vx: 0, vy: -8, vz: 0,
+  mv: false, g: false, j: false, st: 4100, c: false };
+const landed = resolvePlaceGeometry(landingAttempt, landingPrevious, platformPlace);
+assert.ok(Math.abs(landed.y - (0.5 + 0.012)) < 1e-6);
+assert.equal(landed.vy, 0);
+assert.equal(landed.g, true);
+assert.equal(landed.j, false);
+
+// A jump into the underside of a part stops at its bottom face instead of clipping through.
+const ceilingPlace = {
+  rev: 1, updated: 1,
+  objs: JSON.stringify([{ id: 'ceiling', t: 'cube', p: [0, 0, 0], r: [0, 0, 0], s: [4, 1, 4] }])
+};
+const jumpPrevious = { x: 0, y: -2.5, z: 0, st: 4200, c: false };
+const jumpAttempt = { x: 0, y: -0.2, z: 0, vx: 0, vy: 6, vz: 0,
+  mv: false, g: false, j: true, st: 4300, c: false };
+const ceilingHit = resolvePlaceGeometry(jumpAttempt, jumpPrevious, ceilingPlace);
+assert.ok(Math.abs(ceilingHit.y - (-0.5 - 1.8 - 0.012)) < 1e-6);
+assert.equal(ceilingHit.vy, 0);
+assert.equal(ceilingHit.g, false);
+assert.equal(ceilingHit.j, false);
 console.log('Server room physics validation tests passed');
