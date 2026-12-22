@@ -22,7 +22,7 @@ else process.env.STORAGE = process.env.STORAGE || 'json';
 //   Почта (привязка e-mail и восстановление пароля): SMTP_HOST, SMTP_PORT (465 или 587), SMTP_USER, SMTP_PASS, SMTP_FROM.
 //   Без SMTP_HOST коды из писем печатаются в консоль сервера (удобно для локальной игры).
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), net = require('net'), tls = require('tls');
-const { createMotionSnapshot, validPosition } = require('./room-physics');
+const { createMotionSnapshot, resolvePeerCapsuleCollisions, validPosition } = require('./room-physics');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
 
@@ -2677,8 +2677,12 @@ H.pres = async (ws, m) => {
   // Client-supplied vx/vy/vz are ignored; identity and avatar data remain account-owned.
   const motion = createMotionSnapshot(d, ws.pres, Date.now());
   if (!motion) return 0;
+  const peers = [...(rooms.get(ws.room) || [])]
+    .filter(peer => peer !== ws && peer.pres)
+    .map(peer => ({ pid: peer.pid, pres: peer.pres }));
+  const separated = resolvePeerCapsuleCollisions(motion, ws.pres, peers, ws.pid);
   ws.pres = {
-    ...motion,
+    ...separated,
     n: a.nick,
     e: presEq(a),
     body: { rig: a.body && a.body.rig === 'f' ? 'f' : 'm', c: { ...(a.body && a.body.c || {}) } },
