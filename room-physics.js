@@ -25,6 +25,7 @@ function createMotionSnapshot(data, previous, now = Date.now()) {
   let x = data.x, y = data.y, z = data.z;
   let vx = 0, vy = 0, vz = 0;
   let dt = 0;
+  let jumpActive = !!(previous && previous.ja === true);
 
   if (previous && Number.isFinite(previous.x) && Number.isFinite(previous.y) &&
       Number.isFinite(previous.z) && Number.isFinite(previous.st)) {
@@ -43,14 +44,37 @@ function createMotionSnapshot(data, previous, now = Date.now()) {
     y = previous.y + clamp(dy, -maxVerticalDistance, maxVerticalDistance);
     vx = (x - previous.x) / dt;
     vy = (y - previous.y) / dt;
+
+    // A new upward impulse is accepted only from the last server-accepted
+    // grounded snapshot. Older clients without a jump field remain supported,
+    // but an explicit false jump input cannot start a jump.
+    if (!jumpActive && vy > 0.5) {
+      const groundedBefore = previous.g === true;
+      const jumpRequested = data.j === true;
+      const legacyClient = typeof data.j !== 'boolean';
+      if (groundedBefore && (jumpRequested || legacyClient)) {
+        jumpActive = true;
+      } else {
+        y = previous.y;
+        vy = 0;
+      }
+    }
+    // A jump remains active after the button is released; it ends only when
+    // the server accepts a grounded landing/support contact.
+    if (previous.ja === true) jumpActive = true;
+
     vz = (z - previous.z) / dt;
   }
+
+  const groundedHint = data.g === true && Math.abs(vy) < 0.5;
+  if (groundedHint && vy <= 0.5 && data.j !== true) jumpActive = false;
 
   return {
     x, y, z, r: data.r, vx, vy, vz,
     mv: Math.hypot(vx, vz) > 0.25,
-    g: data.g === true && Math.abs(vy) < 0.5,
+    g: groundedHint && !jumpActive,
     j: vy > 1.5,
+    ja: jumpActive,
     c: data.c === true,
     st: Math.floor(now)
   };
@@ -242,6 +266,7 @@ function resolvePlaceGeometry(snapshot, previous, place) {
           snapshot.vy = 0;
           snapshot.g = true;
           snapshot.j = false;
+          snapshot.ja = false;
           corrected = true;
           moved = true;
         }
@@ -259,6 +284,7 @@ function resolvePlaceGeometry(snapshot, previous, place) {
         snapshot.vy = 0;
         snapshot.g = true;
         snapshot.j = false;
+        snapshot.ja = false;
         corrected = true;
         moved = true;
         continue;
@@ -270,6 +296,7 @@ function resolvePlaceGeometry(snapshot, previous, place) {
         snapshot.vy = 0;
         snapshot.g = false;
         snapshot.j = false;
+        snapshot.ja = false;
         corrected = true;
         moved = true;
         continue;
