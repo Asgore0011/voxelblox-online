@@ -205,25 +205,50 @@ function resolvePlaceGeometry(snapshot, previous, place) {
   const colliders = placeColliders(place);
   if (!colliders.length) return snapshot;
 
-  let x = snapshot.x, z = snapshot.z;
-  const y = snapshot.y;
+  let x = snapshot.x, y = snapshot.y, z = snapshot.z;
   const height = snapshot.c === true ? CROUCHING_PLAYER_HEIGHT : PLAYER_HEIGHT;
+  const previousHeight = previous && previous.c === true ? CROUCHING_PLAYER_HEIGHT : PLAYER_HEIGHT;
   let corrected = false;
 
   for (let pass = 0; pass < 4; pass++) {
     let moved = false;
     for (const box of colliders) {
-      // Touching a top face is valid grounding; only resolve side/embedded overlap.
-      if (y >= box.maxY - 0.03 || y + height <= box.minY + 0.001) continue;
-      if (x + PLAYER_RADIUS <= box.minX || x - PLAYER_RADIUS >= box.maxX ||
-          z + PLAYER_RADIUS <= box.minZ || z - PLAYER_RADIUS >= box.maxZ) continue;
-
       const closestX = clamp(x, box.minX, box.maxX);
       const closestZ = clamp(z, box.minZ, box.maxZ);
       let dx = x - closestX, dz = z - closestZ;
-      const distance = Math.hypot(dx, dz);
-      if (distance >= PLAYER_RADIUS) continue;
+      if (Math.hypot(dx, dz) >= PLAYER_RADIUS) continue;
 
+      // Sweep the avatar's vertical interval between accepted samples. Land on
+      // the top face while falling, and stop upward motion at the underside.
+      const hasPreviousY = previous && Number.isFinite(previous.y);
+      const previousTop = hasPreviousY ? previous.y + previousHeight : NaN;
+      const descendingAcrossTop = hasPreviousY && previous.y >= box.maxY - 0.001 &&
+        y < box.maxY && (snapshot.vy || 0) < -0.001;
+      if (descendingAcrossTop) {
+        y = box.maxY + COLLISION_EPSILON;
+        snapshot.vy = 0;
+        snapshot.g = true;
+        snapshot.j = false;
+        corrected = true;
+        moved = true;
+        continue;
+      }
+      const ascendingIntoUnderside = hasPreviousY && previousTop <= box.minY + 0.001 &&
+        y + height > box.minY && (snapshot.vy || 0) > 0.001;
+      if (ascendingIntoUnderside) {
+        y = box.minY - height - COLLISION_EPSILON;
+        snapshot.vy = 0;
+        snapshot.g = false;
+        snapshot.j = false;
+        corrected = true;
+        moved = true;
+        continue;
+      }
+
+      // Touching a top face is valid grounding; only resolve side/embedded overlap.
+      if (y >= box.maxY - 0.03 || y + height <= box.minY + 0.001) continue;
+
+      const distance = Math.hypot(dx, dz);
       if (distance > 1e-6) {
         const push = PLAYER_RADIUS - distance + COLLISION_EPSILON;
         x += dx / distance * push;
@@ -260,6 +285,7 @@ function resolvePlaceGeometry(snapshot, previous, place) {
     snapshot.vz = (z - previous.z) / dt;
   }
   snapshot.x = x;
+  snapshot.y = y;
   snapshot.z = z;
   snapshot.mv = Math.hypot(snapshot.vx || 0, snapshot.vz || 0) > 0.25;
   return snapshot;
