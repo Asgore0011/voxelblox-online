@@ -4,7 +4,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node room-physics.test.js"
+    "test": "node room-physics.test.js && node voice-ice.test.js"
   },
   "engines": {
     "node": ">=18"
