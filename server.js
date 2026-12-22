@@ -22,6 +22,7 @@ else process.env.STORAGE = process.env.STORAGE || 'json';
 //   Почта (привязка e-mail и восстановление пароля): SMTP_HOST, SMTP_PORT (465 или 587), SMTP_USER, SMTP_PASS, SMTP_FROM.
 //   Без SMTP_HOST коды из писем печатаются в консоль сервера (удобно для локальной игры).
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), net = require('net'), tls = require('tls');
+const { createMotionSnapshot, validPosition } = require('./room-physics');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
 
@@ -2668,12 +2669,23 @@ H.leave = async ws => { leaveRoom(ws); return 1 };
 function presEq(a) { const e = {}; for (const k of ['sh', 'hat', 'hair', 'acc', 'shirt', 'pants']) { const v = a.eq[k]; if (!v) continue; if (UKEY.test(v)) { const it = DB.items[v.slice(2)]; if (it && itemVisible(it)) e[k] = v } else e[k] = v } return e }
 H.pres = async (ws, m) => {
   const a = need(ws); if (!ws.room) return 0;
-  const d = m.data; if (!d || typeof d !== 'object') return 0;
-  if (typeof d.x !== 'number' || typeof d.y !== 'number' || typeof d.z !== 'number' || typeof d.r !== 'number') return 0;   // null/строки не принимаем
-  const x = d.x, y = d.y, z = d.z, r = d.r;
-  if (![x, y, z, r].every(Number.isFinite) || Math.abs(x) > 1e4 || Math.abs(z) > 1e4 || y < -200 || y > 2000 || Math.abs(r) > 100) return 0;
-  ws.pres = { x, y, z, r, mv: !!d.mv, n: a.nick, e: presEq(a), body: { rig: a.body && a.body.rig === 'f' ? 'f' : 'm', c: { ...(a.body && a.body.c || {}) } }, w: BIN_TYPES.has(d.w) ? d.w : null };   // имя, одежда и цвета тела — из аккаунта
-  dirtyRooms.add(ws.room); return 1;
+  rateUser(ws, 'pres', 15, 30);
+  const d = m.data;
+  if (!validPosition(d)) return 0;
+
+  // The server derives velocity from accepted position deltas and server time.
+  // Client-supplied vx/vy/vz are ignored; identity and avatar data remain account-owned.
+  const motion = createMotionSnapshot(d, ws.pres, Date.now());
+  if (!motion) return 0;
+  ws.pres = {
+    ...motion,
+    n: a.nick,
+    e: presEq(a),
+    body: { rig: a.body && a.body.rig === 'f' ? 'f' : 'm', c: { ...(a.body && a.body.c || {}) } },
+    w: BIN_TYPES.has(d.w) ? d.w : null
+  };
+  dirtyRooms.add(ws.room);
+  return 1;
 };
 
 H.emit = async (ws, m) => {
