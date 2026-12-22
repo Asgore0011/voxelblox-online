@@ -291,10 +291,18 @@ function resolvePlaceGeometry(snapshot, previous, place) {
   return snapshot;
 }
 
+
+function resolveRoomMotion(snapshot, previous, place, peers, localId = '') {
+  const mapResolved = resolvePlaceGeometry(snapshot, previous, place);
+  const peerResolved = resolvePeerCapsuleCollisions(mapResolved, previous, peers, localId);
+  return resolvePlaceGeometry(peerResolved, previous, place);
+}
+
 module.exports = {
   createMotionSnapshot,
   resolvePeerCapsuleCollisions,
   resolvePlaceGeometry,
+  resolveRoomMotion,
   validPosition,
   PLAYER_RADIUS,
   PLAYER_HEIGHT,
