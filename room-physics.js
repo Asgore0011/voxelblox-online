@@ -140,8 +140,21 @@ const COLLISION_EPSILON = 0.012;
 function placeColliders(place) {
   if (!place || typeof place !== 'object') return [];
   const raw = place.objs;
+  let serialized = '';
+  try {
+    serialized = typeof raw === 'string' ? raw : Array.isArray(raw) ? JSON.stringify(raw) : '';
+  } catch {
+    serialized = '';
+  }
+  // Hash the actual geometry payload: revision/length alone can collide when
+  // a Studio object is replaced by another object with the same JSON length.
+  let geometryHash = 2166136261;
+  for (let i = 0; i < serialized.length; i++) {
+    geometryHash ^= serialized.charCodeAt(i);
+    geometryHash = Math.imul(geometryHash, 16777619);
+  }
   const signature = String(place.rev || 0) + ':' + String(place.updated || 0) + ':' +
-    (typeof raw === 'string' ? raw.length : Array.isArray(raw) ? raw.length : 0);
+    serialized.length + ':' + (geometryHash >>> 0).toString(16);
   const cached = PLACE_COLLIDER_CACHE.get(place);
   if (cached && cached.signature === signature) return cached.colliders;
 
