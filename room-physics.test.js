@@ -76,9 +76,12 @@ assert.ok(ungroundedJump);
 assert.equal(ungroundedJump.y, teleport.y);
 assert.equal(ungroundedJump.ja, false);
 
-const stale = createMotionSnapshot({ x: jump.x + 100, y: jump.y, z: jump.z, r: 0 }, jump, 9000);
+const stale = createMotionSnapshot(
+  { x: ungroundedJump.x + 100, y: ungroundedJump.y, z: ungroundedJump.z, r: 0 },
+  ungroundedJump, 9000
+);
 assert.ok(stale);
-assert.ok(Math.abs(stale.x - jump.x) <= 13.500001);
+assert.ok(Math.abs(stale.x - ungroundedJump.x) <= 13.500001);
 
 // Two capsule bases at the same height cannot occupy the same horizontal space.
 const moverPrevious = { x: -0.2, y: 0, z: 0, st: 2000 };
