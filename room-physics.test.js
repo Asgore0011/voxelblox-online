@@ -22,17 +22,6 @@ assert.equal(normal.mv, true);
 assert.equal(normal.g, false);
 assert.equal(normal.j, false);
 
-// A client cannot spoof grounded in mid-air and use that claim to start a jump.
-const spoofedGround = createMotionSnapshot(
-  { x: 0, y: 2, z: 0, r: 0, g: true, j: false }, airborneBeforeJump, 1325
-);
-assert.equal(spoofedGround.g, false);
-const spoofedJump = createMotionSnapshot(
-  { x: 0, y: 2.8, z: 0, r: 0, g: false, j: true }, spoofedGround, 1375
-);
-assert.equal(spoofedJump.y, 2);
-assert.equal(spoofedJump.ja, false);
-
 const teleport = createMotionSnapshot({ x: 1000, y: 1000, z: 1000, r: 0 }, normal, 1200);
 assert.ok(teleport);
 assert.ok(Math.hypot(teleport.x - normal.x, teleport.z - normal.z) <= 0.900001);
@@ -50,6 +39,17 @@ assert.ok(rejectedAirJump);
 assert.equal(rejectedAirJump.y, 2);
 assert.equal(rejectedAirJump.vy, 0);
 assert.equal(rejectedAirJump.ja, false);
+
+// A client cannot spoof grounded in mid-air and use that claim to start a jump.
+const spoofedGround = createMotionSnapshot(
+  { x: 0, y: 2, z: 0, r: 0, g: true, j: false }, airborneBeforeJump, 1325
+);
+assert.equal(spoofedGround.g, false);
+const spoofedJump = createMotionSnapshot(
+  { x: 0, y: 2.8, z: 0, r: 0, g: false, j: true }, spoofedGround, 1375
+);
+assert.equal(spoofedJump.y, 2);
+assert.equal(spoofedJump.ja, false);
 
 // A jump request from the last accepted grounded frame is allowed.
 const groundedBeforeJump = { x: 0, y: 0.512, z: 0, r: 0, vx: 0, vy: 0, vz: 0,
