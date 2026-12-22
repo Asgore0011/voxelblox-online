@@ -3,7 +3,8 @@
   "version": "1.0.2",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node room-physics.test.js"
   },
   "engines": {
     "node": ">=18"
