@@ -169,7 +169,7 @@ const sameLengthFirst = resolvePlaceGeometry(
   { x: 0.5, y: 0.5, z: 0, vx: 0, vy: 0, vz: 0, st: 3750 }, null, sameLengthPlace
 );
 assert.ok(sameLengthFirst.x < 0.5);
-const sameLengthReplacement = JSON.stringify([{ t: 'cube', p: [4.0, 1, 0], r: [0, 0, 0], s: [0.5, 2, 4] }]);
+const sameLengthReplacement = JSON.stringify([{ t: 'cube', p: [4.8, 1, 0], r: [0, 0, 0], s: [0.5, 2, 4] }]);
 assert.equal(sameLengthReplacement.length, sameLengthOriginal.length);
 sameLengthPlace.objs = sameLengthReplacement;
 const sameLengthMoved = resolvePlaceGeometry(
