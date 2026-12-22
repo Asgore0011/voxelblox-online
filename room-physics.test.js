@@ -1,0 +1,41 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { createMotionSnapshot, validPosition } = require('./room-physics');
+
+assert.equal(validPosition({ x: 0, y: 0, z: 0, r: 0 }), true);
+assert.equal(validPosition({ x: Infinity, y: 0, z: 0, r: 0 }), false);
+assert.equal(validPosition({ x: 0, y: 2500, z: 0, r: 0 }), false);
+
+const first = createMotionSnapshot({ x: 0, y: 0, z: 0, r: 0, mv: true, vx: 9999 }, null, 1000);
+assert.ok(first);
+assert.equal(first.vx, 0);
+assert.equal(first.mv, false);
+assert.equal(first.st, 1000);
+
+const normal = createMotionSnapshot({ x: 1, y: 0.2, z: 0, r: 0.1, mv: false, vx: 9999, g: true }, first, 1100);
+assert.ok(normal);
+assert.ok(Math.abs(normal.x - 1) < 1e-9);
+assert.ok(Math.abs(normal.vx - 10) < 1e-9);
+assert.equal(normal.mv, true);
+assert.equal(normal.g, true);
+assert.equal(normal.j, false);
+
+const teleport = createMotionSnapshot({ x: 1000, y: 1000, z: 1000, r: 0 }, normal, 1200);
+assert.ok(teleport);
+assert.ok(Math.hypot(teleport.x - normal.x, teleport.z - normal.z) <= 3.600001);
+assert.ok(Math.abs(teleport.y - normal.y) <= 6.000001);
+assert.ok(Math.hypot(teleport.vx, teleport.vz) <= 36.0001);
+assert.ok(Math.abs(teleport.vy) <= 60.0001);
+
+const jump = createMotionSnapshot({ x: teleport.x, y: teleport.y + 3, z: teleport.z, r: 0, g: false }, teleport, 1300);
+assert.ok(jump);
+assert.equal(jump.j, true);
+assert.equal(jump.g, false);
+
+const stale = createMotionSnapshot({ x: jump.x + 100, y: jump.y, z: jump.z, r: 0 }, jump, 9000);
+assert.ok(stale);
+assert.ok(Math.abs(stale.x - jump.x) <= 54.000001);
+
+assert.equal(createMotionSnapshot({ x: 1, y: NaN, z: 0, r: 0 }, first, 1100), null);
+console.log('Server room physics validation tests passed');
