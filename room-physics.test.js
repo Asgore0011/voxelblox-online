@@ -86,4 +86,94 @@ assert.equal(firstCorrection.z, secondCorrection.z);
 assert.ok(Math.abs(Math.hypot(firstCorrection.x, firstCorrection.z) - MIN_PEER_DISTANCE) < 1e-6);
 
 assert.equal(createMotionSnapshot({ x: 1, y: NaN, z: 0, r: 0 }, first, 1100), null);
+
+const { resolvePlaceGeometry } = require('./room-physics');
+
+// Saved Studio parts block accepted movement, and the server sends the corrected pose back.
+const wallPlace = {
+  rev: 1, updated: 1,
+  objs: JSON.stringify([{ id: 'wall', t: 'cube', p: [1, 1, 0], r: [0, 0, 0], s: [0.8, 2, 4] }])
+};
+const wallPrevious = { x: 0, y: 0.5, z: 0, st: 3000 };
+const wallAttempt = { x: 0.5, y: 0.5, z: 0, r: 0, vx: 5, vy: 0, vz: 0, mv: true, st: 3100, c: false };
+const wallCorrected = resolvePlaceGeometry(wallAttempt, wallPrevious, wallPlace);
+assert.ok(wallCorrected.x < 0.31 && wallCorrected.x > 0.20);
+assert.ok(Math.abs(wallCorrected.vx) < 3.1);
+assert.equal(wallCorrected.mv, true);
+
+// Standing on a platform top is valid; the floor must not eject a grounded player sideways.
+const platformPlace = {
+  rev: 1, updated: 1,
+  objs: JSON.stringify([{ id: 'floor', t: 'plate', p: [0, 0, 0], r: [0, 0, 0], s: [8, 1, 8] }])
+};
+const standingOnFloor = { x: 0, y: 0.5, z: 0, r: 0, vx: 0, vy: 0, vz: 0, mv: false, st: 3200, c: false };
+const floorResult = resolvePlaceGeometry({ ...standingOnFloor }, null, platformPlace);
+assert.equal(floorResult.x, 0);
+assert.equal(floorResult.z, 0);
+
+// A crouching avatar can pass under a low part that blocks a standing avatar.
+const lowLintel = {
+  rev: 1, updated: 1,
+  objs: JSON.stringify([{ id: 'lintel', t: 'cube', p: [0, 1.7, 0], r: [0, 0, 0], s: [3, 0.5, 3] }])
+};
+const crouchedUnderLintel = resolvePlaceGeometry(
+  { x: 0, y: 0.2, z: 0, vx: 0, vy: 0, vz: 0, mv: false, st: 3300, c: true }, null, lowLintel
+);
+const standingAtLintel = resolvePlaceGeometry(
+  { x: 0, y: 0.2, z: 0, vx: 0, vy: 0, vz: 0, mv: false, st: 3300, c: false }, null, lowLintel
+);
+assert.equal(crouchedUnderLintel.x, 0);
+assert.ok(Math.abs(standingAtLintel.x) > 0.5 || Math.abs(standingAtLintel.z) > 0.5);
+
+// Rotated Studio geometry uses transformed bounds, and imported models use their saved scale.
+const rotatedPlace = {
+  rev: 1, updated: 1,
+  objs: JSON.stringify([{ id: 'rotated', t: 'cube', p: [0, 1, 0], r: [0, 90, 0], s: [4, 2, 0.4] }])
+};
+const rotated = resolvePlaceGeometry(
+  { x: 0, y: 0.5, z: 0, vx: 0, vy: 0, vz: 0, mv: false, st: 3400 }, null, rotatedPlace
+);
+assert.ok(Math.abs(rotated.x) > 0.49);
+
+const modelPlace = {
+  rev: 1, updated: 1,
+  objs: JSON.stringify([{ id: 'mesh', t: 'model', p: [0.8, 1, 0], r: [0, 0, 0], s: [0.8, 2, 4], src: 'mesh_abcd1234.glb' }])
+};
+const modelHit = resolvePlaceGeometry(
+  { x: 0.5, y: 0.5, z: 0, vx: 0, vy: 0, vz: 0, mv: false, st: 3500 }, null, modelPlace
+);
+assert.ok(modelHit.x < 0.21);
+
+// Non-solid sound/script objects do not create invisible walls.
+const nonSolidPlace = {
+  rev: 1, updated: 1,
+  objs: JSON.stringify([{ id: 'snd', t: 'sound', p: [0, 1, 0], r: [0, 0, 0], s: [10, 10, 10] },
+                        { id: 'script', t: 'bin', p: [0, 1, 0], r: [0, 0, 0], s: [10, 10, 10] }])
+};
+const nonSolid = resolvePlaceGeometry(
+  { x: 0, y: 0.5, z: 0, vx: 0, vy: 0, vz: 0, mv: false, st: 3600 }, null, nonSolidPlace
+);
+assert.equal(nonSolid.x, 0);
+
+// The per-place collider cache refreshes when Studio saves a new revision.
+const changingPlace = { rev: 1, updated: 1, objs: JSON.stringify([{ t: 'cube', p: [0.8, 1, 0], r: [0, 0, 0], s: [0.5, 2, 4] }]) };
+const firstWall = resolvePlaceGeometry({ x: 0.5, y: 0.5, z: 0, vx: 0, vy: 0, vz: 0, st: 3700 }, null, changingPlace);
+assert.ok(firstWall.x < 0.5);
+changingPlace.rev = 2;
+changingPlace.updated = 2;
+changingPlace.objs = JSON.stringify([{ t: 'cube', p: [4, 1, 0], r: [0, 0, 0], s: [0.5, 2, 4] }]);
+const movedWall = resolvePlaceGeometry({ x: 0.5, y: 0.5, z: 0, vx: 0, vy: 0, vz: 0, st: 3800 }, null, changingPlace);
+assert.equal(movedWall.x, 0.5);
+
+// Geometry correction never turns a blocked move into an over-limit teleport.
+const farWall = {
+  rev: 1, updated: 1,
+  objs: JSON.stringify([{ t: 'cube', p: [20, 1, 0], r: [0, 0, 0], s: [40, 2, 4] }])
+};
+const capped = resolvePlaceGeometry(
+  { x: 19, y: 0.5, z: 0, vx: 9, vy: 0, vz: 0, mv: true, st: 3900 },
+  { x: 0, y: 0.5, z: 0, st: 3800 }, farWall
+);
+assert.equal(capped.x, 0);
+assert.equal(capped.vx, 0);
 console.log('Server room physics validation tests passed');
