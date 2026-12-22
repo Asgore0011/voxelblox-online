@@ -57,6 +57,22 @@ const upperUnchanged = resolvePeerCapsuleCollisions(
 );
 assert.ok(Math.abs(upperUnchanged.x - 0.1) < 1e-9);
 
+// Crouching reduces capsule height and prevents pushes across a nearby upper floor.
+const crouched = createMotionSnapshot({ x: 0.1, y: 1, z: 0, r: 0, c: true }, null, 2250);
+const crouchedUnchanged = resolvePeerCapsuleCollisions(
+  crouched, null,
+  [{ pid: 'p22', pres: { x: 0, y: 2.35, z: 0, c: false } }],
+  'p11'
+);
+assert.ok(Math.abs(crouchedUnchanged.x - 0.1) < 1e-9);
+const standing = createMotionSnapshot({ x: 0.1, y: 1, z: 0, r: 0, c: false }, null, 2260);
+const standingSeparated = resolvePeerCapsuleCollisions(
+  standing, null,
+  [{ pid: 'p22', pres: { x: 0, y: 2.35, z: 0, c: false } }],
+  'p11'
+);
+assert.ok(Math.hypot(standingSeparated.x, standingSeparated.z) >= MIN_PEER_DISTANCE - 1e-6);
+
 // Exact coincidences use a deterministic separation direction.
 const coincident = createMotionSnapshot({ x: 0, y: 0, z: 0, r: 0 }, null, 2300);
 const firstCorrection = resolvePeerCapsuleCollisions(
