@@ -159,6 +159,26 @@ const nonSolid = resolvePlaceGeometry(
 );
 assert.equal(nonSolid.x, 0);
 
+// Geometry cache also refreshes when same-length JSON changes without a revision bump.
+const sameLengthPlace = {
+  rev: 7, updated: 7,
+  objs: JSON.stringify([{ t: 'cube', p: [0.8, 1, 0], r: [0, 0, 0], s: [0.5, 2, 4] }])
+};
+const sameLengthOriginal = sameLengthPlace.objs;
+const sameLengthFirst = resolvePlaceGeometry(
+  { x: 0.5, y: 0.5, z: 0, vx: 0, vy: 0, vz: 0, st: 3750 }, null, sameLengthPlace
+);
+assert.ok(sameLengthFirst.x < 0.5);
+const sameLengthReplacement = JSON.stringify([
+  { t: 'cube', p: [4.0, 1, 0], r: [0, 0, 0], s: [0.5, 2, 4] }
+]);
+assert.equal(sameLengthReplacement.length, sameLengthOriginal.length);
+sameLengthPlace.objs = sameLengthReplacement;
+const sameLengthMoved = resolvePlaceGeometry(
+  { x: 0.5, y: 0.5, z: 0, vx: 0, vy: 0, vz: 0, st: 3760 }, null, sameLengthPlace
+);
+assert.equal(sameLengthMoved.x, 0.5);
+
 // The per-place collider cache refreshes when Studio saves a new revision.
 const changingPlace = { rev: 1, updated: 1, objs: JSON.stringify([{ t: 'cube', p: [0.8, 1, 0], r: [0, 0, 0], s: [0.5, 2, 4] }]) };
 const firstWall = resolvePlaceGeometry({ x: 0.5, y: 0.5, z: 0, vx: 0, vy: 0, vz: 0, st: 3700 }, null, changingPlace);
