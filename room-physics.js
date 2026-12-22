@@ -218,6 +218,23 @@ function resolvePlaceGeometry(snapshot, previous, place) {
       let dx = x - closestX, dz = z - closestZ;
       if (Math.hypot(dx, dz) >= PLAYER_RADIUS) continue;
 
+      // A near-zero vertical gap to a supporting face is server-grounded even
+      // if a client sends a stale/false grounded hint.
+      const supportY = box.maxY + COLLISION_EPSILON;
+      if (Math.abs(y - supportY) <= 0.06 && (snapshot.vy || 0) <= 0.5) {
+        const supportChanged = Math.abs(y - supportY) > 0.001 ||
+          (snapshot.vy || 0) !== 0 || snapshot.g !== true || snapshot.j === true;
+        if (supportChanged) {
+          y = supportY;
+          snapshot.vy = 0;
+          snapshot.g = true;
+          snapshot.j = false;
+          corrected = true;
+          moved = true;
+        }
+        continue;
+      }
+
       // Sweep the avatar's vertical interval between accepted samples. Land on
       // the top face while falling, and stop upward motion at the underside.
       const hasPreviousY = previous && Number.isFinite(previous.y);
