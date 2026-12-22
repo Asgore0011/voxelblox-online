@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { createMotionSnapshot, validPosition } = require('./room-physics');
+const { createMotionSnapshot, resolvePeerCapsuleCollisions, validPosition, MIN_PEER_DISTANCE } = require('./room-physics');
 
 assert.equal(validPosition({ x: 0, y: 0, z: 0, r: 0 }), true);
 assert.equal(validPosition({ x: Infinity, y: 0, z: 0, r: 0 }), false);
@@ -36,6 +36,38 @@ assert.equal(jump.g, false);
 const stale = createMotionSnapshot({ x: jump.x + 100, y: jump.y, z: jump.z, r: 0 }, jump, 9000);
 assert.ok(stale);
 assert.ok(Math.abs(stale.x - jump.x) <= 54.000001);
+
+// Two capsule bases at the same height cannot occupy the same horizontal space.
+const moverPrevious = { x: -0.2, y: 0, z: 0, st: 2000 };
+const mover = createMotionSnapshot({ x: 0.05, y: 0, z: 0, r: 0 }, moverPrevious, 2100);
+const corrected = resolvePeerCapsuleCollisions(
+  mover, moverPrevious,
+  [{ pid: 'p22', pres: { x: 0.35, y: 0, z: 0, st: 2100 } }],
+  'p11'
+);
+assert.ok(Math.hypot(corrected.x - 0.35, corrected.z) >= MIN_PEER_DISTANCE - 1e-6);
+assert.ok(Math.hypot(corrected.vx, corrected.vz) <= 36.0001);
+
+// Players on vertically separated floors should not push each other.
+const upper = createMotionSnapshot({ x: 0.1, y: 3, z: 0, r: 0 }, null, 2200);
+const upperUnchanged = resolvePeerCapsuleCollisions(
+  upper, null,
+  [{ pid: 'p22', pres: { x: 0, y: 0, z: 0, st: 2200 } }],
+  'p11'
+);
+assert.ok(Math.abs(upperUnchanged.x - 0.1) < 1e-9);
+
+// Exact coincidences use a deterministic separation direction.
+const coincident = createMotionSnapshot({ x: 0, y: 0, z: 0, r: 0 }, null, 2300);
+const firstCorrection = resolvePeerCapsuleCollisions(
+  { ...coincident }, null, [{ pid: 'p22', pres: { x: 0, y: 0, z: 0 } }], 'p11'
+);
+const secondCorrection = resolvePeerCapsuleCollisions(
+  { ...coincident }, null, [{ pid: 'p22', pres: { x: 0, y: 0, z: 0 } }], 'p11'
+);
+assert.equal(firstCorrection.x, secondCorrection.x);
+assert.equal(firstCorrection.z, secondCorrection.z);
+assert.ok(Math.abs(Math.hypot(firstCorrection.x, firstCorrection.z) - MIN_PEER_DISTANCE) < 1e-6);
 
 assert.equal(createMotionSnapshot({ x: 1, y: NaN, z: 0, r: 0 }, first, 1100), null);
 console.log('Server room physics validation tests passed');
