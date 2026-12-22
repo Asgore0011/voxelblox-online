@@ -13,7 +13,7 @@ assert.equal(first.vx, 0);
 assert.equal(first.mv, false);
 assert.equal(first.st, 1000);
 
-const normal = createMotionSnapshot({ x: 1, y: 0.2, z: 0, r: 0.1, mv: false, vx: 9999, g: true }, first, 1100);
+const normal = createMotionSnapshot({ x: 1, y: 0, z: 0, r: 0.1, mv: false, vx: 9999, g: true }, first, 1100);
 assert.ok(normal);
 assert.ok(Math.abs(normal.x - 1) < 1e-9);
 assert.ok(Math.abs(normal.vx - 10) < 1e-9);
