@@ -199,4 +199,20 @@ assert.ok(Math.abs(ceilingHit.y - (-0.5 - 1.8 - 0.012)) < 1e-6);
 assert.equal(ceilingHit.vy, 0);
 assert.equal(ceilingHit.g, false);
 assert.equal(ceilingHit.j, false);
+
+const { resolveRoomMotion } = require('./room-physics');
+const wallAndPeerPlace = {
+  rev: 1, updated: 1,
+  objs: JSON.stringify([{ id: 'barrier', t: 'cube', p: [0.8, 1, 0], r: [0, 0, 0], s: [0.6, 2, 4] }])
+};
+const combined = resolveRoomMotion(
+  { x: 0.15, y: 0.5, z: 0, vx: 1.5, vy: 0, vz: 0, r: 0, mv: true, st: 4400, c: false },
+  { x: 0, y: 0.5, z: 0, st: 4300, c: false },
+  wallAndPeerPlace,
+  [{ pid: 'p22', pres: { x: -0.4, y: 0.5, z: 0, st: 4400 } }],
+  'p11'
+);
+// The peer pushes toward the barrier, but the final map pass keeps the owner out of it.
+assert.ok(combined.x <= 0.20);
+assert.ok(Math.abs(combined.vx) <= 9.0001);
 console.log('Server room physics validation tests passed');
