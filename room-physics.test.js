@@ -28,6 +28,34 @@ assert.ok(Math.abs(teleport.y - normal.y) <= 1.000001);
 assert.ok(Math.hypot(teleport.vx, teleport.vz) <= 9.0001);
 assert.ok(Math.abs(teleport.vy) <= 10.0001);
 
+// The server refuses to start a fresh jump from an airborne snapshot.
+const airborneBeforeJump = { x: 0, y: 2, z: 0, r: 0, vx: 0, vy: 0, vz: 0,
+  g: false, j: false, ja: false, c: false, st: 1250 };
+const rejectedAirJump = createMotionSnapshot(
+  { x: 0, y: 2.8, z: 0, r: 0, g: false, j: true }, airborneBeforeJump, 1350
+);
+assert.ok(rejectedAirJump);
+assert.equal(rejectedAirJump.y, 2);
+assert.equal(rejectedAirJump.vy, 0);
+assert.equal(rejectedAirJump.ja, false);
+
+// A jump request from the last accepted grounded frame is allowed.
+const groundedBeforeJump = { x: 0, y: 0.512, z: 0, r: 0, vx: 0, vy: 0, vz: 0,
+  g: true, j: false, ja: false, c: false, st: 1400 };
+const approvedJump = createMotionSnapshot(
+  { x: 0, y: 1.112, z: 0, r: 0, g: false, j: true }, groundedBeforeJump, 1500
+);
+assert.ok(approvedJump);
+assert.ok(approvedJump.vy > 5.9);
+assert.equal(approvedJump.ja, true);
+
+// Releasing jump during ascent does not cancel the accepted airborne arc.
+const continuedJump = createMotionSnapshot(
+  { x: 0, y: 1.55, z: 0, r: 0, g: false, j: false }, approvedJump, 1550
+);
+assert.ok(continuedJump.y > approvedJump.y);
+assert.equal(continuedJump.ja, true);
+
 const jump = createMotionSnapshot({ x: teleport.x, y: teleport.y + 3, z: teleport.z, r: 0, g: false }, teleport, 1300);
 assert.ok(jump);
 assert.equal(jump.j, true);
@@ -207,6 +235,7 @@ assert.ok(Math.abs(landed.y - (0.5 + 0.012)) < 1e-6);
 assert.equal(landed.vy, 0);
 assert.equal(landed.g, true);
 assert.equal(landed.j, false);
+assert.equal(landed.ja, false);
 
 // A jump into the underside of a part stops at its bottom face instead of clipping through.
 const ceilingPlace = {
@@ -221,6 +250,7 @@ assert.ok(Math.abs(ceilingHit.y - (-0.5 - 1.8 - 0.012)) < 1e-6);
 assert.equal(ceilingHit.vy, 0);
 assert.equal(ceilingHit.g, false);
 assert.equal(ceilingHit.j, false);
+assert.equal(ceilingHit.ja, false);
 
 const { resolveRoomMotion } = require('./room-physics');
 const wallAndPeerPlace = {
