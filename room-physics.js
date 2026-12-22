@@ -349,6 +349,38 @@ function resolvePlaceGeometry(snapshot, previous, place) {
 }
 
 
+const DEFAULT_RECONNECT_GRACE_MS = 12000;
+
+function createReconnectSnapshot(roomId, placeId, presence, now = Date.now(),
+                                 graceMs = DEFAULT_RECONNECT_GRACE_MS) {
+  if (typeof roomId !== 'string' || !roomId || typeof placeId !== 'string' || !placeId ||
+      !presence || !validPosition(presence) || !Number.isFinite(now) ||
+      !Number.isFinite(graceMs) || graceMs <= 0) return null;
+  return {
+    roomId,
+    placeId,
+    expiresAt: Math.floor(now + Math.min(graceMs, 30000)),
+    presence: {
+      ...presence,
+      vx: 0, vy: 0, vz: 0, mv: false,
+      g: false, j: false, ja: false,
+      st: Math.floor(now)
+    }
+  };
+}
+
+function restoreReconnectSnapshot(saved, placeId, now = Date.now()) {
+  if (!saved || typeof saved !== 'object' || saved.placeId !== placeId ||
+      !Number.isFinite(saved.expiresAt) || !Number.isFinite(now) ||
+      saved.expiresAt < now || !saved.presence || !validPosition(saved.presence)) return null;
+  return {
+    ...saved.presence,
+    vx: 0, vy: 0, vz: 0, mv: false,
+    g: false, j: false, ja: false,
+    st: Math.floor(now)
+  };
+}
+
 function resolveRoomMotion(snapshot, previous, place, peers, localId = '') {
   const mapResolved = resolvePlaceGeometry(snapshot, previous, place);
   const peerResolved = resolvePeerCapsuleCollisions(mapResolved, previous, peers, localId);
@@ -357,6 +389,8 @@ function resolveRoomMotion(snapshot, previous, place, peers, localId = '') {
 
 module.exports = {
   createMotionSnapshot,
+  createReconnectSnapshot,
+  restoreReconnectSnapshot,
   resolvePeerCapsuleCollisions,
   resolvePlaceGeometry,
   resolveRoomMotion,
