@@ -1258,7 +1258,7 @@ H.register = async (ws, m) => {
   DB.accounts[key] = a; SKEL.set(sk, key);
   ensureNewYearEvent(key); markNewYearWearDay(key);
   accountAudit(key, 'Account created', nick, { note: 'Registration completed' });
-  const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key);
+  const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key); pushNewYearNotice(key);
   return { token, me: pub(a) };
 };
 
@@ -1282,7 +1282,7 @@ H.login = async (ws, m) => {
   a.lastLogin = Date.now();
   ensureNewYearEvent(key); markNewYearWearDay(key);
   a.loginHistory = Array.isArray(a.loginHistory) ? a.loginHistory : []; a.loginHistory.push(a.lastLogin); if (a.loginHistory.length > 30) a.loginHistory.splice(0, a.loginHistory.length - 30);
-  const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key);
+  const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key); pushNewYearNotice(key);
   return { token, me: pub(a) };
 };
 
@@ -1292,7 +1292,7 @@ H.resume = async (ws, m) => {
   if (!s) throw new Err('Сессия истекла, войди снова.', 'auth');
   if (banActive(DB.accounts[s.key]) && !ADMINS.has(s.key)) throw new Err(banMsg(DB.accounts[s.key]), 'auth');
   setAuth(ws, s.key, s.h);
-  ensureNewYearEvent(s.key); markNewYearWearDay(s.key);
+  ensureNewYearEvent(s.key); markNewYearWearDay(s.key); pushNewYearNotice(s.key);
   return { me: pub(DB.accounts[s.key]) };
 };
 
@@ -2773,6 +2773,12 @@ function ensureNewYearEvent(key) {
   }
   dirty('a', key);
   return a.newYear;
+}
+function pushNewYearNotice(key) {
+  const a = DB.accounts[key]; if (!a) return false;
+  const item = (Array.isArray(a.notifications) ? a.notifications : []).find(n => n.type === 'announcement' && n.title === '🎁 Новогодний подарок для всех!');
+  if (item) { notify(key, { kind: 'center', id: item.id }); return true; }
+  return false;
 }
 function markNewYearWearDay(key) {
   const a = DB.accounts[key]; if (!a) return false;
