@@ -1256,7 +1256,7 @@ H.register = async (ws, m) => {
   const createdAt = Date.now();
   const a = { nick, pw, created: createdAt, coins: 25, owned: [], eq: {}, pets: nul(), seen: [], adel: false, freeBundleClaimed: false, lastLogin: createdAt, loginHistory: [createdAt], fr: [], inc: [], out: [] };
   DB.accounts[key] = a; SKEL.set(sk, key);
-  ensureNewYearEvent(key); markNewYearWearDay(key);
+  ensureNewYearEvent(key);
   accountAudit(key, 'Account created', nick, { note: 'Registration completed' });
   const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key); pushNewYearNotice(key);
   return { token, me: pub(a) };
@@ -1280,7 +1280,7 @@ H.login = async (ws, m) => {
   fails.delete(kIpNick);
   if (banActive(a) && !ADMINS.has(key)) throw new Err(banMsg(a));
   a.lastLogin = Date.now();
-  ensureNewYearEvent(key); markNewYearWearDay(key);
+  ensureNewYearEvent(key);
   a.loginHistory = Array.isArray(a.loginHistory) ? a.loginHistory : []; a.loginHistory.push(a.lastLogin); if (a.loginHistory.length > 30) a.loginHistory.splice(0, a.loginHistory.length - 30);
   const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key); pushNewYearNotice(key);
   return { token, me: pub(a) };
@@ -1292,7 +1292,7 @@ H.resume = async (ws, m) => {
   if (!s) throw new Err('Сессия истекла, войди снова.', 'auth');
   if (banActive(DB.accounts[s.key]) && !ADMINS.has(s.key)) throw new Err(banMsg(DB.accounts[s.key]), 'auth');
   setAuth(ws, s.key, s.h);
-  ensureNewYearEvent(s.key); markNewYearWearDay(s.key); pushNewYearNotice(s.key);
+  ensureNewYearEvent(s.key); pushNewYearNotice(s.key);
   return { me: pub(DB.accounts[s.key]) };
 };
 
@@ -2721,6 +2721,7 @@ H.pres = async (ws, m) => {
     body: { rig: a.body && a.body.rig === 'f' ? 'f' : 'm', c: { ...(a.body && a.body.c || {}) } },
     w: BIN_TYPES.has(d.w) ? d.w : null
   };
+  markNewYearWearDay(ws.u, ws.pres);
   dirtyRooms.add(ws.room);
   return 1;
 };
@@ -2764,14 +2765,15 @@ function addCenter(key, data) {
 }
 function ensureNewYearEvent(key) {
   const a = DB.accounts[key]; if (!a) return null;
-  if (!a.newYear || a.newYear.eventId !== NY_EVENT_ID) a.newYear = normNewYear(null);
-  if (!a.newYear.giftGrantedAt) a.newYear.giftGrantedAt = NY_EVENT_START;
+  let changed = false;
+  if (!a.newYear || a.newYear.eventId !== NY_EVENT_ID) { a.newYear = normNewYear(null); changed = true; }
+  if (!a.newYear.giftGrantedAt) { a.newYear.giftGrantedAt = NY_EVENT_START; changed = true; }
   if (!a.newYear.newsSent) {
     addCenter(key, { type: 'announcement', from: 'VoxelBlox', title: '🎁 Новогодний подарок для всех!',
       text: 'Мы подарили каждому игроку новогоднюю коробку для аватара! Открой вкладку «🎄 Новый год»: 8 дней календаря, по 25 Vobux за каждый день. Носи коробку 8 дней, чтобы открыть сюрприз с новогодними очками.' });
-    a.newYear.newsSent = true;
+    a.newYear.newsSent = true; changed = true;
   }
-  dirty('a', key);
+  if (changed) dirty('a', key);
   return a.newYear;
 }
 function pushNewYearNotice(key) {
@@ -2780,9 +2782,10 @@ function pushNewYearNotice(key) {
   if (item) { notify(key, { kind: 'center', id: item.id }); return true; }
   return false;
 }
-function markNewYearWearDay(key) {
-  const a = DB.accounts[key]; if (!a) return false;
-  const ny = ensureNewYearEvent(key), now = Date.now(), day = nyEventDay(now);
+function markNewYearWearDay(key, presence) {
+  const a = DB.accounts[key]; if (!a || !presence || !presence.e || presence.e.nyGift !== true) return false;
+  const ny = a.newYear && a.newYear.eventId === NY_EVENT_ID ? a.newYear : ensureNewYearEvent(key);
+  const now = Date.now(), day = nyEventDay(now);
   if (now < NY_EVENT_START || now >= NY_EVENT_START + NY_DAYS * NY_DAY_MS || day < 1 || day > NY_DAYS || ny.wearDays.includes(day)) return false;
   ny.wearDays.push(day); ny.wearDays.sort((x, y) => x - y); dirty('a', key); return true;
 }
@@ -2955,7 +2958,7 @@ H['admin.notify.broadcast'] = async (ws, m) => {
 
 // ===================== Новогодний календарь и подарок =====================
 H['ny.event.status'] = async ws => {
-  const a = need(ws), ny = ensureNewYearEvent(ws.u); markNewYearWearDay(ws.u);
+  const a = need(ws), ny = ensureNewYearEvent(ws.u);
   const day = nyEventDay(), admin = ADMINS.has(ws.u);
   return { eventId: NY_EVENT_ID, startAt: NY_EVENT_START, endAt: NY_EVENT_START + NY_DAYS * NY_DAY_MS,
     day, days: NY_DAYS, dailyReward: NY_DAILY_REWARD, totalReward: NY_DAYS * NY_DAILY_REWARD,
@@ -2965,7 +2968,7 @@ H['ny.event.status'] = async ws => {
 };
 H['ny.event.ping'] = async ws => {
   need(ws); rateUser(ws, 'nyeventping', 0.01, 2);
-  const ny = ensureNewYearEvent(ws.u); markNewYearWearDay(ws.u);
+  const ny = ensureNewYearEvent(ws.u);
   return { wearDays: ny.wearDays.slice() };
 };
 H['ny.event.claim'] = async (ws, m) => {
@@ -2983,7 +2986,6 @@ H['ny.event.claim'] = async (ws, m) => {
 };
 H['ny.event.open'] = async ws => {
   const a = need(ws), ny = ensureNewYearEvent(ws.u), admin = ADMINS.has(ws.u);
-  markNewYearWearDay(ws.u);
   if (ny.glassesUnlocked) return { opened: true, already: true, glassesUnlocked: true };
   if (!admin && ny.wearDays.length < NY_DAYS) throw new Err('Носи новогоднюю коробку 8 разных дней, чтобы открыть очки. Прогресс: ' + ny.wearDays.length + '/8.');
   ny.glassesUnlocked = true; ny.glassesOpenedAt = Date.now();
