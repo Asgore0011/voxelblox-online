@@ -2695,7 +2695,17 @@ H.join = async (ws, m) => {
 };
 H.leave = async ws => { leaveRoom(ws); return 1 };
 
-function presEq(a) { const e = {}; for (const k of ['sh', 'hat', 'hair', 'acc', 'shirt', 'pants']) { const v = a.eq[k]; if (!v) continue; if (UKEY.test(v)) { const it = DB.items[v.slice(2)]; if (it && itemVisible(it)) e[k] = v } else e[k] = v } if (a.newYear && a.newYear.giftGrantedAt) e.nyGift = true; if (a.newYear && a.newYear.glassesUnlocked) e.nyGlasses = true; return e }
+function presEq(a) {
+  const e = {};
+  for (const k of ['sh', 'hat', 'hair', 'acc', 'shirt', 'pants']) {
+    const v = a.eq && a.eq[k]; if (!v) continue;
+    if (UKEY.test(v)) { const it = DB.items[v.slice(2)]; if (it && itemVisible(it)) e[k] = v }
+    else e[k] = v;
+  }
+  if (a.newYear && a.newYear.giftGrantedAt) e.nyGift = true;
+  if (a.newYear && a.newYear.glassesUnlocked) e.nyGlasses = true;
+  return e;
+}
 H.pres = async (ws, m) => {
   const a = need(ws); if (!ws.room) return 0;
   rateUser(ws, 'pres', 15, 30);
