@@ -278,6 +278,20 @@ async function initTursoStore() {
 }
 
 // --- нормализация старых данных (аккаунты/плейсы из прошлых версий) ---
+const NY_EVENT_ID = 'new-year-2026-v1';
+const NY_EVENT_START = Date.UTC(2026, 11, 23);
+const NY_DAY_MS = 864e5, NY_DAYS = 8, NY_DAILY_REWARD = 25;
+function normNewYear(raw) {
+  raw = raw && typeof raw === 'object' ? raw : {};
+  const days = v => [...new Set((Array.isArray(v) ? v : []).map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= NY_DAYS))].sort((a, b) => a - b);
+  return { eventId: NY_EVENT_ID, giftGrantedAt: Math.max(0, Math.floor(+raw.giftGrantedAt || 0)),
+    claimedDays: days(raw.claimedDays), wearDays: days(raw.wearDays), newsSent: raw.newsSent === true,
+    glassesUnlocked: raw.glassesUnlocked === true, glassesOpenedAt: Math.max(0, Math.floor(+raw.glassesOpenedAt || 0)) };
+}
+function nyEventDay(now = Date.now()) {
+  if (now < NY_EVENT_START) return 0;
+  return Math.min(NY_DAYS, Math.floor((now - NY_EVENT_START) / NY_DAY_MS) + 1);
+}
 const SKEL_MAP = { 'а': 'a', 'в': 'b', 'е': 'e', 'ё': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'у': 'y', 'х': 'x', '0': 'o', '1': 'l', 'i': 'l', '_': '' };
 const skeleton = n => Array.from(String(n).toLowerCase()).map(c => c in SKEL_MAP ? SKEL_MAP[c] : c).join('');
 const RESERVED = new Set(['admin', 'administrator', 'moderator', 'mod', 'system', 'server', 'root', 'blockverse', 'voxelblox', 'staff', 'support', 'owner', 'official', 'bot', 'null', 'undefined', 'guest', 'voxelblox'].map(skeleton));
@@ -286,7 +300,7 @@ const SKEL = new Map(); // skeleton -> ключ аккаунта (защита �
 function normAccount(key, a) {
   if (!a || typeof a !== 'object') return null;
   const nick = typeof a.nick === 'string' && a.nick ? a.nick : key;
-  const r = { nick, created: +a.created || Date.now(), coins: Number.isFinite(+a.coins) ? Math.max(0, Math.floor(+a.coins)) : 25, owned: [], eq: {}, pets: Object.create(null), seen: [], adel: a.adel === true, freeBundleClaimed: a.freeBundleClaimed === true };
+  const r = { nick, created: +a.created || Date.now(), coins: Number.isFinite(+a.coins) ? Math.max(0, Math.floor(+a.coins)) : 25, owned: [], eq: {}, pets: Object.create(null), seen: [], adel: a.adel === true, freeBundleClaimed: a.freeBundleClaimed === true, newYear: normNewYear(a.newYear) };
   r.notifications = (Array.isArray(a.notifications) ? a.notifications : []).slice(0, 80).map(n => {
     if (!n || typeof n !== 'object' || !CENTER_TYPES.has(n.type)) return null;
     const id = typeof n.id === 'string' && /^[a-z0-9_-]{6,48}$/i.test(n.id) ? n.id : '';
@@ -783,7 +797,7 @@ const maskEmail = e => { const [u, d] = String(e).split('@'); return u.slice(0, 
 const ADMINS = new Set(['абоба']);   // ники администраторов (в нижнем регистре)
 const banActive = a => !!(a && a.ban && (a.ban.until === 0 || a.ban.until > Date.now()));
 const banMsg = a => 'Аккаунт заблокирован ' + (a.ban.until ? 'до ' + new Date(a.ban.until).toLocaleString('ru-RU') : 'навсегда') + '. Причина: ' + (a.ban.reason || 'не указана');
-const pub = a => ({ admin: ADMINS.has(String(a.nick).toLowerCase()), nick: a.nick, coins: a.coins, owned: a.owned.slice(), eq: { ...a.eq }, body: { rig: a.body && a.body.rig === 'f' ? 'f' : 'm', c: { ...(a.body && a.body.c || {}) } }, pets: { ...a.pets }, seen: (a.seen || []).slice(), adel: !!a.adel, freeBundleClaimed: a.freeBundleClaimed === true, email: a.email ? maskEmail(a.email) : null });
+const pub = a => ({ admin: ADMINS.has(String(a.nick).toLowerCase()), nick: a.nick, coins: a.coins, owned: a.owned.slice(), eq: { ...a.eq, nyGift: !!(a.newYear && a.newYear.giftGrantedAt), nyGlasses: !!(a.newYear && a.newYear.glassesUnlocked) }, body: { rig: a.body && a.body.rig === 'f' ? 'f' : 'm', c: { ...(a.body && a.body.c || {}) } }, pets: { ...a.pets }, seen: (a.seen || []).slice(), adel: !!a.adel, freeBundleClaimed: a.freeBundleClaimed === true, email: a.email ? maskEmail(a.email) : null });
 
 // ===================== HTTP =====================
 // ---- обновления: версия считается САМА по датам файлов игры (server.js и public/). Ничего менять вручную не нужно.
@@ -1242,6 +1256,7 @@ H.register = async (ws, m) => {
   const createdAt = Date.now();
   const a = { nick, pw, created: createdAt, coins: 25, owned: [], eq: {}, pets: nul(), seen: [], adel: false, freeBundleClaimed: false, lastLogin: createdAt, loginHistory: [createdAt], fr: [], inc: [], out: [] };
   DB.accounts[key] = a; SKEL.set(sk, key);
+  ensureNewYearEvent(key); markNewYearWearDay(key);
   accountAudit(key, 'Account created', nick, { note: 'Registration completed' });
   const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key);
   return { token, me: pub(a) };
@@ -1265,6 +1280,7 @@ H.login = async (ws, m) => {
   fails.delete(kIpNick);
   if (banActive(a) && !ADMINS.has(key)) throw new Err(banMsg(a));
   a.lastLogin = Date.now();
+  ensureNewYearEvent(key); markNewYearWearDay(key);
   a.loginHistory = Array.isArray(a.loginHistory) ? a.loginHistory : []; a.loginHistory.push(a.lastLogin); if (a.loginHistory.length > 30) a.loginHistory.splice(0, a.loginHistory.length - 30);
   const token = newSession(key); setAuth(ws, key, sha(token)); dirty('a', key);
   return { token, me: pub(a) };
@@ -1276,6 +1292,7 @@ H.resume = async (ws, m) => {
   if (!s) throw new Err('Сессия истекла, войди снова.', 'auth');
   if (banActive(DB.accounts[s.key]) && !ADMINS.has(s.key)) throw new Err(banMsg(DB.accounts[s.key]), 'auth');
   setAuth(ws, s.key, s.h);
+  ensureNewYearEvent(s.key); markNewYearWearDay(s.key);
   return { me: pub(DB.accounts[s.key]) };
 };
 
@@ -2745,6 +2762,24 @@ function addCenter(key, data) {
   dirty('a', key); notify(key, { kind: 'center', id: item.id });
   return item;
 }
+function ensureNewYearEvent(key) {
+  const a = DB.accounts[key]; if (!a) return null;
+  if (!a.newYear || a.newYear.eventId !== NY_EVENT_ID) a.newYear = normNewYear(null);
+  if (!a.newYear.giftGrantedAt) a.newYear.giftGrantedAt = NY_EVENT_START;
+  if (!a.newYear.newsSent) {
+    addCenter(key, { type: 'announcement', from: 'VoxelBlox', title: '🎁 Новогодний подарок для всех!',
+      text: 'Мы подарили каждому игроку новогоднюю коробку для аватара! Открой вкладку «🎄 Новый год»: 8 дней календаря, по 25 Vobux за каждый день. Носи коробку 8 дней, чтобы открыть сюрприз с новогодними очками.' });
+    a.newYear.newsSent = true;
+  }
+  dirty('a', key);
+  return a.newYear;
+}
+function markNewYearWearDay(key) {
+  const a = DB.accounts[key]; if (!a) return false;
+  const ny = ensureNewYearEvent(key), day = nyEventDay();
+  if (day < 1 || day > NY_DAYS || ny.wearDays.includes(day)) return false;
+  ny.wearDays.push(day); ny.wearDays.sort((x, y) => x - y); dirty('a', key); return true;
+}
 function removeCenter(key, predicate) {
   const account = DB.accounts[key]; if (!account || !Array.isArray(account.notifications)) return false;
   const before = account.notifications.length;
@@ -2912,6 +2947,46 @@ H['admin.notify.broadcast'] = async (ws, m) => {
   return { delivered };
 };
 
+// ===================== Новогодний календарь и подарок =====================
+H['ny.event.status'] = async ws => {
+  const a = need(ws), ny = ensureNewYearEvent(ws.u); markNewYearWearDay(ws.u);
+  const day = nyEventDay(), admin = ADMINS.has(ws.u);
+  return { eventId: NY_EVENT_ID, startAt: NY_EVENT_START, endAt: NY_EVENT_START + NY_DAYS * NY_DAY_MS,
+    day, days: NY_DAYS, dailyReward: NY_DAILY_REWARD, totalReward: NY_DAYS * NY_DAILY_REWARD,
+    claimedDays: ny.claimedDays.slice(), wearDays: ny.wearDays.slice(), giftGranted: !!ny.giftGrantedAt,
+    glassesUnlocked: !!ny.glassesUnlocked, canOpen: admin || ny.wearDays.length >= NY_DAYS,
+    admin, coins: a.coins, active: Date.now() >= NY_EVENT_START && Date.now() < NY_EVENT_START + NY_DAYS * NY_DAY_MS };
+};
+H['ny.event.ping'] = async ws => {
+  need(ws); rateUser(ws, 'nyeventping', 0.01, 2);
+  const ny = ensureNewYearEvent(ws.u); markNewYearWearDay(ws.u);
+  return { wearDays: ny.wearDays.slice() };
+};
+H['ny.event.claim'] = async (ws, m) => {
+  const a = need(ws), ny = ensureNewYearEvent(ws.u); rateUser(ws, 'nyeventclaim', 0.05, 2);
+  const day = Number(m.day), current = nyEventDay();
+  if (Date.now() >= NY_EVENT_START + NY_DAYS * NY_DAY_MS || current < 1) throw new Err('Новогодний календарь уже закрыт.');
+  if (!Number.isInteger(day) || day < 1 || day > NY_DAYS || day > current) throw new Err('Эта награда пока закрыта.');
+  if (ny.claimedDays.includes(day)) return { claimed: true, already: true, coins: a.coins, claimedDays: ny.claimedDays.slice() };
+  const oldCoins = a.coins;
+  a.coins = Math.min(1000000000, Math.max(0, Math.floor(+a.coins || 0)) + NY_DAILY_REWARD);
+  ny.claimedDays.push(day); ny.claimedDays.sort((x, y) => x - y);
+  accountAudit(ws.u, 'New Year calendar reward', a.nick, { oldCoins, newCoins: a.coins, delta: a.coins - oldCoins, note: 'Day ' + day + ': +' + NY_DAILY_REWARD + ' Vobux' });
+  dirty('a', ws.u);
+  return { claimed: true, already: false, day, reward: NY_DAILY_REWARD, coins: a.coins, claimedDays: ny.claimedDays.slice() };
+};
+H['ny.event.open'] = async ws => {
+  const a = need(ws), ny = ensureNewYearEvent(ws.u), admin = ADMINS.has(ws.u);
+  markNewYearWearDay(ws.u);
+  if (ny.glassesUnlocked) return { opened: true, already: true, glassesUnlocked: true };
+  if (!admin && ny.wearDays.length < NY_DAYS) throw new Err('Носи новогоднюю коробку 8 разных дней, чтобы открыть очки. Прогресс: ' + ny.wearDays.length + '/8.');
+  ny.glassesUnlocked = true; ny.glassesOpenedAt = Date.now();
+  accountAudit(ws.u, 'Opened New Year avatar gift', a.nick, { note: admin ? 'Admin instant opening' : 'Completed 8 gift-wearing days' });
+  dirty('a', ws.u);
+  addCenter(ws.u, { type: 'announcement', from: 'VoxelBlox', title: '✨ Новогодний подарок открыт!', text: 'Ты открыл подарок и получил бесплатные новогодние очки. Они уже доступны на твоём аватаре!' });
+  return { opened: true, already: false, glassesUnlocked: true };
+};
+
 // ===================== соединения =====================
 const QUIET = new Set(['pres']);   // на эти сообщения ответ не нужен, если нет id
 wss.on('connection', ws => {
@@ -2955,6 +3030,9 @@ wss.on('connection', ws => {
     leaveRoom(ws);
   });
 });
+
+// Все существующие аккаунты получают коробку и новость при запуске обновлённого сервера.
+for (const key of Object.keys(DB.accounts)) ensureNewYearEvent(key);
 
 // секьюрность соединений: HTTPS-статус берём из заголовка апгрейда
 const _handleUpgrade = wss.handleUpgrade.bind(wss);
