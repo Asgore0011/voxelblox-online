@@ -2695,7 +2695,7 @@ H.join = async (ws, m) => {
 };
 H.leave = async ws => { leaveRoom(ws); return 1 };
 
-function presEq(a) { const e = {}; for (const k of ['sh', 'hat', 'hair', 'acc', 'shirt', 'pants']) { const v = a.eq[k]; if (!v) continue; if (UKEY.test(v)) { const it = DB.items[v.slice(2)]; if (it && itemVisible(it)) e[k] = v } else e[k] = v } return e }
+function presEq(a) { const e = {}; for (const k of ['sh', 'hat', 'hair', 'acc', 'shirt', 'pants', 'nyGift', 'nyGlasses']) { const v = a.eq[k]; if (!v) continue; if (UKEY.test(v)) { const it = DB.items[v.slice(2)]; if (it && itemVisible(it)) e[k] = v } else e[k] = v } return e }
 H.pres = async (ws, m) => {
   const a = need(ws); if (!ws.room) return 0;
   rateUser(ws, 'pres', 15, 30);
@@ -2776,8 +2776,8 @@ function ensureNewYearEvent(key) {
 }
 function markNewYearWearDay(key) {
   const a = DB.accounts[key]; if (!a) return false;
-  const ny = ensureNewYearEvent(key), day = nyEventDay();
-  if (day < 1 || day > NY_DAYS || ny.wearDays.includes(day)) return false;
+  const ny = ensureNewYearEvent(key), now = Date.now(), day = nyEventDay(now);
+  if (now < NY_EVENT_START || now >= NY_EVENT_START + NY_DAYS * NY_DAY_MS || day < 1 || day > NY_DAYS || ny.wearDays.includes(day)) return false;
   ny.wearDays.push(day); ny.wearDays.sort((x, y) => x - y); dirty('a', key); return true;
 }
 function removeCenter(key, predicate) {
