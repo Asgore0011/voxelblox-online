@@ -8,7 +8,7 @@ const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 function normalizeOutfitPreset(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const id = typeof raw.id === 'string' && /^[a-f0-9]{16}$/i.test(raw.id) ? raw.id.toLowerCase() : '';
-  const name = typeof raw.name === 'string' ? raw.name.trim().replace(/\s+/g, ' ').slice(0, 32) : '';
+  const name = typeof raw.name === 'string' ? raw.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().replace(/\s+/g, ' ').slice(0, 32) : '';
   if (!id || !name) return null;
 
   const sourceEq = raw.eq && typeof raw.eq === 'object' && !Array.isArray(raw.eq) ? raw.eq : {};
@@ -57,7 +57,15 @@ function canApplyOutfitPreset(preset, canUseItem) {
 
 function normalizeOutfitList(raw) {
   if (!Array.isArray(raw)) return [];
-  return raw.slice(-MAX_OUTFITS).map(normalizeOutfitPreset).filter(Boolean);
+  const result = [];
+  const seen = new Set();
+  for (let index = raw.length - 1; index >= 0 && result.length < MAX_OUTFITS; index--) {
+    const preset = normalizeOutfitPreset(raw[index]);
+    if (!preset || seen.has(preset.id)) continue;
+    seen.add(preset.id);
+    result.push(preset);
+  }
+  return result.reverse();
 }
 
 module.exports = {
