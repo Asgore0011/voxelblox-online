@@ -26,6 +26,7 @@ const http = require('http'), fs = require('fs'), path = require('path'), crypto
 const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolveRoomMotion, validPosition, acceptPresenceSequence } = require('./room-physics');
 const { getIceServers } = require('./voice-ice');
 const { MAX_OUTFITS, normalizeOutfitPreset, normalizeOutfitList, canApplyOutfitPreset } = require('./avatar-outfits');
+const { normalizeAvatarState, canApplyAvatarState } = require('./avatar-state');
 const { filterAvatarCatalog } = require('./avatar-catalog');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
@@ -2142,13 +2143,49 @@ H['egg.hatch'] = async (ws, m) => {
   }
   dirty('a', ws.u); return { results, me: pub(a) };
 };
-function outfitCanBeApplied(account, preset) {
-  return canApplyOutfitPreset(preset, (slot, value) => {
-    if (UKEY.test(value)) return !!itemUsable(account, slot, value);
-    const item = shopItem(slot, value);
-    return !!item && (item[2] === 0 || account.owned.includes(shopKey(slot, value)));
-  });
+function accountCanUseAvatarItem(account, slot, value) {
+  if (UKEY.test(value)) return !!itemUsable(account, slot, value);
+  const item = shopItem(slot, value);
+  return !!item && (item[2] === 0 || account.owned.includes(shopKey(slot, value)));
 }
+function outfitCanBeApplied(account, preset) {
+  return canApplyOutfitPreset(preset, (slot, value) =>
+    accountCanUseAvatarItem(account, slot, value));
+}
+function avatarStateCanBeApplied(account, state) {
+  return canApplyAvatarState(state, (slot, value) =>
+    accountCanUseAvatarItem(account, slot, value));
+}
+
+H['avatar.state.get'] = async ws => {
+  const account = need(ws);
+  rateUser(ws, 'avatarstateget', 1, 8);
+  account.avatarOutfits = normalizeOutfitList(account.avatarOutfits);
+  return {
+    eq: { ...account.eq },
+    body: { rig: account.body.rig, c: { ...account.body.c } },
+    outfitCount: account.avatarOutfits.length,
+    outfitMax: MAX_OUTFITS
+  };
+};
+
+H['avatar.state.set'] = async (ws, m) => {
+  const account = need(ws);
+  rateUser(ws, 'avatarstateset', 0.25, 6);
+  const state = normalizeAvatarState({ eq: m.eq, body: m.body });
+  if (!state) throw new Err('Некорректные данные внешности.');
+  if (!avatarStateCanBeApplied(account, state)) {
+    throw new Err('Внешность содержит недоступную вещь или конфликтующие аксессуары.');
+  }
+  account.eq = { ...state.eq };
+  account.body = { rig: state.body.rig, c: { ...state.body.c } };
+  dirty('a', ws.u);
+  return {
+    eq: { ...account.eq },
+    body: { rig: account.body.rig, c: { ...account.body.c } },
+    me: pub(account)
+  };
+};
 
 H['avatar.outfit.list'] = async ws => {
   const account = need(ws);
