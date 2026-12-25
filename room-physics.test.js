@@ -343,4 +343,30 @@ assert.equal(recoveredPresence.st, 9000);
 assert.equal(restoreReconnectSnapshot(reconnectSnapshot, 'another-place', 9000), null);
 assert.equal(restoreReconnectSnapshot(reconnectSnapshot, 'place-1', 17001), null);
 
+const airborneDisconnect = { x: 4.5, y: 3.2, z: -2, r: 0.4,
+  vx: 0, vy: -5, vz: 0, mv: false, g: false, j: false, ja: true, c: false, st: 5100 };
+const lastGroundedCheckpoint = { x: 3.0, y: 0.512, z: -1.5, r: 0.2,
+  g: true, c: false, st: 5050 };
+const rolledBackReconnect = createReconnectSnapshot(
+  'place-1|room-a', 'place-1', airborneDisconnect, 5200, 12000, lastGroundedCheckpoint
+);
+assert.ok(rolledBackReconnect);
+assert.equal(rolledBackReconnect.usedGroundedCheckpoint, true);
+const rolledBackPresence = restoreReconnectSnapshot(rolledBackReconnect, 'place-1', 6200);
+assert.ok(rolledBackPresence);
+assert.equal(rolledBackPresence.x, 3.0);
+assert.equal(rolledBackPresence.y, 0.512);
+assert.equal(rolledBackPresence.z, -1.5);
+assert.equal(rolledBackPresence.vx, 0);
+assert.equal(rolledBackPresence.vy, 0);
+assert.equal(rolledBackPresence.g, false);
+
+// If the disconnect frame itself is grounded, it wins over an older checkpoint.
+const groundedDisconnect = { ...disconnectedPresence, x: 8, y: 0.512, g: true, st: 5300 };
+const currentGroundedReconnect = createReconnectSnapshot(
+  'place-1|room-a', 'place-1', groundedDisconnect, 5300, 12000, lastGroundedCheckpoint
+);
+assert.equal(currentGroundedReconnect.usedGroundedCheckpoint, false);
+assert.equal(currentGroundedReconnect.presence.x, 8);
+
 console.log('Server room physics validation tests passed');
