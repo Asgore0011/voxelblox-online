@@ -54,4 +54,15 @@ const limited = normalizeOutfitList(many);
 assert.equal(limited.length, MAX_OUTFITS);
 assert.equal(limited[0].name, 'Outfit 3');
 assert.deepEqual(normalizeOutfitList('not an array'), []);
+
+const duplicateIds = normalizeOutfitList([
+  { id: '3123456789abcdef', name: 'Old name', eq: {}, body: { rig: 'm', c: {} } },
+  { id: '3123456789abcdef', name: 'Latest name', eq: {}, body: { rig: 'm', c: {} } }
+]);
+assert.equal(duplicateIds.length, 1);
+assert.equal(duplicateIds[0].name, 'Latest name');
+const cleanName = normalizeOutfitPreset({
+  id: '4123456789abcdef', name: 'Bad\\u0000\\nName', eq: {}, body: { rig: 'm', c: {} }
+});
+assert.equal(cleanName.name, 'BadName');
 console.log('Avatar outfit normalization tests passed');
