@@ -11,6 +11,24 @@ const MIN_PEER_DISTANCE = PLAYER_RADIUS * 2 + 0.02;
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
+function acceptPresenceSequence(data, connection) {
+  if (!data || typeof data !== 'object' || !connection || typeof connection !== 'object') return false;
+  const hasSequence = Object.prototype.hasOwnProperty.call(data, 'q');
+  const mode = connection.presenceSequenceMode || 'legacy';
+  // Older clients do not send q. Keep that protocol working until a client opts in.
+  if (!hasSequence) return mode !== 'sequenced';
+
+  const sequence = data.q;
+  if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence > 0x7fffffff) return false;
+  const last = Number.isSafeInteger(connection.lastPresenceSequence)
+    ? connection.lastPresenceSequence : -1;
+  if (mode === 'sequenced' && sequence <= last) return false;
+
+  connection.presenceSequenceMode = 'sequenced';
+  connection.lastPresenceSequence = sequence;
+  return true;
+}
+
 function validPosition(data) {
   return !!data && typeof data === 'object' &&
     Number.isFinite(data.x) && Number.isFinite(data.y) &&
@@ -416,6 +434,7 @@ function resolveRoomMotion(snapshot, previous, place, peers, localId = '') {
 
 module.exports = {
   createMotionSnapshot,
+  acceptPresenceSequence,
   createReconnectSnapshot,
   restoreReconnectSnapshot,
   resolvePeerCapsuleCollisions,
