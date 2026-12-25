@@ -20,3 +20,14 @@ Preset records are normalized when accounts load. Only known slots, bounded stri
 ## Client integration status
 
 These commands are server-side API groundwork. The native Android Avatar page does not yet expose the outfit list/save/apply/delete controls; that requires connecting the native online response handlers and adding the wardrobe UI.
+
+## Avatar accessory catalogue
+
+The server also exposes avatar.catalog for the native Avatar page:
+
+- Filters: slot (hair, hat, acc, shirt, pants), scope (all, mine, owned), and optional q search over item name and creator.
+- Sort: recent (default), popular (sales count, then newest), or name.
+- Pagination: page is zero-based; each response contains up to 48 items, plus more, total, page, and pageSize.
+- Each item includes server-filtered public catalogue metadata. Use the existing shop command to equip/purchase; the server remains the authority for ownership and price.
+
+Public catalogue entries hidden by moderation are excluded from scope=all, but a player's own and already-owned items remain visible in their private scopes.
