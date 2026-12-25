@@ -25,7 +25,7 @@ else process.env.STORAGE = process.env.STORAGE || 'json';
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), net = require('net'), tls = require('tls');
 const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolveRoomMotion, validPosition, acceptPresenceSequence } = require('./room-physics');
 const { getIceServers } = require('./voice-ice');
-const { MAX_OUTFITS, normalizeOutfitPreset, normalizeOutfitList } = require('./avatar-outfits');
+const { MAX_OUTFITS, normalizeOutfitPreset, normalizeOutfitList, canApplyOutfitPreset } = require('./avatar-outfits');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
 
@@ -2114,23 +2114,11 @@ H['egg.hatch'] = async (ws, m) => {
   dirty('a', ws.u); return { results, me: pub(a) };
 };
 function outfitCanBeApplied(account, preset) {
-  if (!preset || !preset.eq || typeof preset.eq !== 'object') return false;
-  for (const [slot, value] of Object.entries(preset.eq)) {
-    if (slot === 'hc') {
-      if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) return false;
-      continue;
-    }
-    if (!['sh', 'hat', 'hair', 'acc', 'shirt', 'pants'].includes(slot)) return false;
-    if (typeof value !== 'string') return false;
-    if (UKEY.test(value)) {
-      if (!itemUsable(account, slot, value)) return false;
-    } else {
-      const item = shopItem(slot, value);
-      if (!item || (item[2] > 0 && !account.owned.includes(shopKey(slot, value)))) return false;
-    }
-  }
-  if (preset.eq.hat && preset.eq.acc) return false;
-  return !!preset.body && (preset.body.rig === 'f' || preset.body.rig === 'm');
+  return canApplyOutfitPreset(preset, (slot, value) => {
+    if (UKEY.test(value)) return !!itemUsable(account, slot, value);
+    const item = shopItem(slot, value);
+    return !!item && (item[2] === 0 || account.owned.includes(shopKey(slot, value)));
+  });
 }
 
 H['avatar.outfit.list'] = async ws => {
