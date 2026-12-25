@@ -26,6 +26,7 @@ const http = require('http'), fs = require('fs'), path = require('path'), crypto
 const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolveRoomMotion, validPosition, acceptPresenceSequence } = require('./room-physics');
 const { getIceServers } = require('./voice-ice');
 const { MAX_OUTFITS, normalizeOutfitPreset, normalizeOutfitList, canApplyOutfitPreset } = require('./avatar-outfits');
+const { filterAvatarCatalog } = require('./avatar-catalog');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
 
@@ -1547,6 +1548,34 @@ H['item.create'] = async (ws, m) => {
   let id; do { id = 'i' + crypto.randomBytes(6).toString('hex') } while (DB.items[id]);
   DB.items[id] = it; OWN_FREE[id] = 1; dirty('i', id); return itemPub(id, it);
 };
+H['avatar.catalog'] = async (ws, m) => {
+  const account = need(ws);
+  rateUser(ws, 'avatarcat', 2, 8);
+  const scope = m.scope === 'mine' ? 'mine' : m.scope === 'owned' ? 'owned' : 'all';
+  const slot = typeof m.slot === 'string' && ISLOTS.has(m.slot) ? m.slot : '';
+  const result = filterAvatarCatalog(DB.items, {
+    scope,
+    slot,
+    q: m.q,
+    sort: m.sort,
+    page: m.page,
+    ownerKey: ws.u,
+    owned: new Set(Array.isArray(account.owned) ? account.owned : []),
+    isVisible: (item) => itemVisible(item) &&
+      (item.bundleId !== FASTFOOD_BUNDLE.id || Date.now() < FASTFOOD_EXPIRES_AT)
+  });
+  return {
+    items: result.ids.map(id => itemPub(id, DB.items[id])),
+    more: result.more,
+    total: result.total,
+    page: result.page,
+    pageSize: result.pageSize,
+    scope,
+    slot: slot || null,
+    sort: m.sort === 'popular' || m.sort === 'name' ? m.sort : 'recent'
+  };
+};
+
 H['item.list'] = async (ws, m) => {
   need(ws); rateUser(ws, 'ilist', 2, 8);
   const scope = m.scope === 'mine' ? 'mine' : m.scope === 'owned' ? 'owned' : 'all', a = DB.accounts[ws.u];
