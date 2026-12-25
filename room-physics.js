@@ -397,16 +397,24 @@ function resolvePlaceGeometry(snapshot, previous, place) {
 const DEFAULT_RECONNECT_GRACE_MS = 12000;
 
 function createReconnectSnapshot(roomId, placeId, presence, now = Date.now(),
-                                 graceMs = DEFAULT_RECONNECT_GRACE_MS) {
+                                 graceMs = DEFAULT_RECONNECT_GRACE_MS, lastGroundedPresence = null) {
   if (typeof roomId !== 'string' || !roomId || typeof placeId !== 'string' || !placeId ||
       !presence || !validPosition(presence) || !Number.isFinite(now) ||
       !Number.isFinite(graceMs) || graceMs <= 0) return null;
+
+  // If the socket disappears in mid-air, recover to the latest server-verified
+  // support point instead of restoring an ungrounded position over a gap.
+  const useGroundedCheckpoint = presence.g !== true &&
+    lastGroundedPresence && validPosition(lastGroundedPresence) &&
+    lastGroundedPresence.g === true;
+  const recoveryPresence = useGroundedCheckpoint ? lastGroundedPresence : presence;
   return {
     roomId,
     placeId,
     expiresAt: Math.floor(now + Math.min(graceMs, 30000)),
+    usedGroundedCheckpoint: !!useGroundedCheckpoint,
     presence: {
-      ...presence,
+      ...recoveryPresence,
       vx: 0, vy: 0, vz: 0, mv: false,
       g: false, j: false, ja: false,
       st: Math.floor(now)
