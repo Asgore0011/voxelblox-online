@@ -50,7 +50,7 @@ function filterAvatarCatalog(items, options = {}) {
 }
 
 function decorateCatalogItem(id, item, ownerKey, owned) {
-  if (typeof id !== 'string' || !item || typeof item !== 'object') return null;
+  if (typeof id !== 'string' || !id || !item || typeof item !== 'object') return null;
   const accountOwner = typeof ownerKey === 'string' ? ownerKey.toLowerCase() : '';
   const mine = typeof item.owner === 'string' && item.owner.toLowerCase() === accountOwner;
   const inventory = owned instanceof Set ? owned : new Set();
