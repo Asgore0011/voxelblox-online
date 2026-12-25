@@ -25,6 +25,7 @@ else process.env.STORAGE = process.env.STORAGE || 'json';
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), net = require('net'), tls = require('tls');
 const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolveRoomMotion, validPosition, acceptPresenceSequence } = require('./room-physics');
 const { getIceServers } = require('./voice-ice');
+const { MAX_OUTFITS, normalizeOutfitPreset, normalizeOutfitList } = require('./avatar-outfits');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
 
@@ -346,6 +347,7 @@ function normAccount(key, a) {
   }).filter(Boolean);
   const body = a.body && typeof a.body === 'object' ? a.body : {};
   r.body = { rig: body.rig === 'f' ? 'f' : 'm', c: {} };
+  r.avatarOutfits = normalizeOutfitList(a.avatarOutfits);
   if (body.c && typeof body.c === 'object' && !Array.isArray(body.c)) for (const k of ['head', 'torso', 'armL', 'armR', 'legL', 'legR']) if (typeof body.c[k] === 'string' && /^#[0-9a-f]{6}$/i.test(body.c[k])) r.body.c[k] = body.c[k].toLowerCase();
   if (a.ban && typeof a.ban === 'object') r.ban = { until: Math.max(0, +a.ban.until || 0), reason: clean(String(a.ban.reason || ''), 200), by: String(a.ban.by || '').slice(0, 16), at: +a.ban.at || 0 };
   if (a.pw && typeof a.pw === 'object' && typeof a.pw.h === 'string' && typeof a.pw.s === 'string') r.pw = { s: a.pw.s, h: a.pw.h, N: +a.pw.N || 16384, r: +a.pw.r || 8, p: +a.pw.p || 1 };
@@ -2111,6 +2113,89 @@ H['egg.hatch'] = async (ws, m) => {
   }
   dirty('a', ws.u); return { results, me: pub(a) };
 };
+function outfitCanBeApplied(account, preset) {
+  if (!preset || !preset.eq || typeof preset.eq !== 'object') return false;
+  for (const [slot, value] of Object.entries(preset.eq)) {
+    if (slot === 'hc') {
+      if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) return false;
+      continue;
+    }
+    if (!['sh', 'hat', 'hair', 'acc', 'shirt', 'pants'].includes(slot)) return false;
+    if (typeof value !== 'string') return false;
+    if (UKEY.test(value)) {
+      if (!itemUsable(account, slot, value)) return false;
+    } else {
+      const item = shopItem(slot, value);
+      if (!item || (item[2] > 0 && !account.owned.includes(shopKey(slot, value)))) return false;
+    }
+  }
+  if (preset.eq.hat && preset.eq.acc) return false;
+  return !!preset.body && (preset.body.rig === 'f' || preset.body.rig === 'm');
+}
+
+H['avatar.outfit.list'] = async ws => {
+  const account = need(ws);
+  rateUser(ws, 'outfitlist', 1, 6);
+  account.avatarOutfits = normalizeOutfitList(account.avatarOutfits);
+  return { outfits: account.avatarOutfits.map(item => ({ ...item, eq: { ...item.eq }, body: { rig: item.body.rig, c: { ...item.body.c } } })), max: MAX_OUTFITS };
+};
+
+H['avatar.outfit.save'] = async (ws, m) => {
+  const account = need(ws);
+  rateUser(ws, 'outfitsave', 0.1, 4);
+  account.avatarOutfits = normalizeOutfitList(account.avatarOutfits);
+  const name = clean(String(m.name || ''), 32).trim();
+  if (!name) throw new Err('Введи название образа.');
+  const requestedId = typeof m.id === 'string' && /^[a-f0-9]{16}$/i.test(m.id) ? m.id.toLowerCase() : '';
+  let existing = requestedId ? account.avatarOutfits.find(item => item.id === requestedId) : null;
+  if (requestedId && !existing) throw new Err('Образ не найден.');
+  if (!existing && account.avatarOutfits.length >= MAX_OUTFITS) throw new Err('Достигнут лимит сохранённых образов.');
+  const now = Date.now();
+  const preset = normalizeOutfitPreset({
+    id: existing ? existing.id : crypto.randomBytes(8).toString('hex'),
+    name,
+    eq: account.eq,
+    body: account.body,
+    createdAt: existing ? existing.createdAt : now,
+    updatedAt: now
+  });
+  if (!preset) throw new Err('Не удалось сохранить образ.');
+  if (existing) {
+    const index = account.avatarOutfits.findIndex(item => item.id === existing.id);
+    account.avatarOutfits[index] = preset;
+  } else {
+    account.avatarOutfits.push(preset);
+  }
+  dirty('a', ws.u);
+  return { outfit: preset, outfits: account.avatarOutfits, max: MAX_OUTFITS };
+};
+
+H['avatar.outfit.apply'] = async (ws, m) => {
+  const account = need(ws);
+  rateUser(ws, 'outfitapply', 0.2, 8);
+  account.avatarOutfits = normalizeOutfitList(account.avatarOutfits);
+  const id = typeof m.id === 'string' ? m.id : '';
+  const preset = account.avatarOutfits.find(item => item.id === id);
+  if (!preset) throw new Err('Образ не найден.');
+  if (!outfitCanBeApplied(account, preset)) throw new Err('В образе есть предмет, который больше недоступен. Сначала измени образ.');
+  account.eq = { ...preset.eq };
+  account.body = { rig: preset.body.rig, c: { ...preset.body.c } };
+  dirty('a', ws.u);
+  return pub(account);
+};
+
+H['avatar.outfit.delete'] = async (ws, m) => {
+  const account = need(ws);
+  rateUser(ws, 'outfitdelete', 0.2, 6);
+  account.avatarOutfits = normalizeOutfitList(account.avatarOutfits);
+  const id = typeof m.id === 'string' ? m.id : '';
+  const before = account.avatarOutfits.length;
+  account.avatarOutfits = account.avatarOutfits.filter(item => item.id !== id);
+  if (before === account.avatarOutfits.length) throw new Err('Образ не найден.');
+  dirty('a', ws.u);
+  return { deleted: true, outfits: account.avatarOutfits, max: MAX_OUTFITS };
+};
+
 H['body.set'] = async (ws, m) => {
   const a = need(ws); rateUser(ws, 'body', 0.2, 12);
   if (m.rig !== 'f' && m.rig !== 'm') throw new Err('Неизвестный тип персонажа.');
