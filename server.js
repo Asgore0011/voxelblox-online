@@ -1199,7 +1199,7 @@ function leaveVoice(ws) {
   if (roomId) voiceBroadcast(roomId, 'peer-left', { peer: ws.pid }, ws);
 }
 function leaveRoom(w) {
-  const id = w.room; if (!id) return; leaveVoice(w); w.room = null; w.pres = null;
+  const id = w.room; if (!id) return; leaveVoice(w); w.room = null; w.pres = null; w.lastGroundedPresence = null;
   const S = rooms.get(id); if (!S) return; S.delete(w);
   if (S.size) dirtyRooms.add(id); else dropRoom(id);
 }
@@ -2689,7 +2689,7 @@ H.join = async (ws, m) => {
   }
   let S = rooms.get(key);
   if (S.size >= MAX_ROOM) { if (!S.size) dropRoom(key); throw new Err('Сервер заполнен (макс. ' + MAX_ROOM + ' игроков).', 'full') }
-  S.add(ws); ws.room = key; ws.pres = autoJoin ? reconnect : null; ws.presenceSequenceMode = 'legacy'; ws.lastPresenceSequence = -1; reconnectSnapshots.delete(ws.u); dirtyRooms.add(key);
+  S.add(ws); ws.room = key; ws.pres = autoJoin ? reconnect : null; ws.lastGroundedPresence = reconnect ? { ...reconnect, g: true } : null; ws.presenceSequenceMode = 'legacy'; ws.lastPresenceSequence = -1; reconnectSnapshots.delete(ws.u); dirtyRooms.add(key);
   const mt = RMETA.get(key);
   return { pid: ws.pid, inst: mt.inst, priv: mt.priv, code: mt.code };
 };
@@ -2732,6 +2732,12 @@ H.pres = async (ws, m) => {
     body: { rig: a.body && a.body.rig === 'f' ? 'f' : 'm', c: { ...(a.body && a.body.c || {}) } },
     w: BIN_TYPES.has(d.w) ? d.w : null
   };
+  if (accepted.g === true) {
+    ws.lastGroundedPresence = {
+      x: accepted.x, y: accepted.y, z: accepted.z, r: accepted.r,
+      g: true, c: accepted.c === true, st: accepted.st
+    };
+  }
   markNewYearWearDay(ws.u, ws.pres);
   dirtyRooms.add(ws.room);
   return 1;
@@ -3010,7 +3016,7 @@ H['ny.event.open'] = async ws => {
 const QUIET = new Set(['pres']);   // на эти сообщения ответ не нужен, если нет id
 wss.on('connection', ws => {
   totalConn++; ipConns.set(ws.ip, (ipConns.get(ws.ip) || 0) + 1);
-  ws.pid = 'p' + (++nPid); ws.u = null; ws.sh = null; ws.subs = false; ws.room = null; ws.pres = null; ws.presenceSequenceMode = 'legacy'; ws.lastPresenceSequence = -1; ws.voiceActive = false; ws.alive = true; ws.born = Date.now(); ws.strikes = 0;
+  ws.pid = 'p' + (++nPid); ws.u = null; ws.sh = null; ws.subs = false; ws.room = null; ws.pres = null; ws.lastGroundedPresence = null; ws.presenceSequenceMode = 'legacy'; ws.lastPresenceSequence = -1; ws.voiceActive = false; ws.alive = true; ws.born = Date.now(); ws.strikes = 0;
   ws.on('pong', () => { ws.alive = true });
   ws.on('error', () => { });
   ws.on('message', (raw, isBin) => {
@@ -3037,7 +3043,7 @@ wss.on('connection', ws => {
       const duplicateActiveSocket = [...wss.clients].some(peer =>
         peer !== ws && peer.u === ws.u && peer.room === ws.room && peer.readyState === 1);
       if (roomMeta && !duplicateActiveSocket) {
-        const saved = createReconnectSnapshot(ws.room, roomMeta.place, ws.pres, Date.now(), RECONNECT_GRACE_MS);
+        const saved = createReconnectSnapshot(ws.room, roomMeta.place, ws.pres, Date.now(), RECONNECT_GRACE_MS, ws.lastGroundedPresence);
         if (saved) {
           reconnectSnapshots.set(ws.u, saved);
           setTimeout(() => {
