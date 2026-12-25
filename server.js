@@ -1566,6 +1566,7 @@ H['avatar.catalog'] = async (ws, m) => {
       (item.bundleId !== FASTFOOD_BUNDLE.id || Date.now() < FASTFOOD_EXPIRES_AT)
   });
   return {
+    coins: Math.max(0, Math.floor(Number(account.coins) || 0)),
     items: result.ids.map(id => {
       const item = DB.items[id];
       return { ...itemPub(id, item), ...decorateCatalogItem(id, item, ws.u,
