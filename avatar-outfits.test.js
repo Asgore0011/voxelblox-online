@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { MAX_OUTFITS, normalizeOutfitPreset, normalizeOutfitList } = require('./avatar-outfits');
+const { MAX_OUTFITS, normalizeOutfitPreset, normalizeOutfitList, canApplyOutfitPreset } = require('./avatar-outfits');
 
 const saved = normalizeOutfitPreset({
   id: '0123456789abcdef',
@@ -24,6 +24,25 @@ assert.equal(normalizeOutfitPreset({ id: '0123456789abcdef', name: '   ' }), nul
 assert.equal(normalizeOutfitPreset({
   id: '0123456789abcdef', name: 'bad colour', eq: { hc: '#123' }
 }).eq.hc, undefined);
+
+const validOwnedPreset = normalizeOutfitPreset({
+  id: '1123456789abcdef',
+  name: 'Owned set',
+  eq: { shirt: 'u:owned123', hat: 'black' },
+  body: { rig: 'm', c: {} }
+});
+assert.equal(canApplyOutfitPreset(validOwnedPreset, (slot, value) =>
+  (slot === 'shirt' && value === 'u:owned123') || (slot === 'hat' && value === 'black')), true);
+assert.equal(canApplyOutfitPreset(validOwnedPreset, (slot, value) =>
+  slot === 'hat' && value === 'black'), false, 'unowned shirt must block outfit apply');
+const conflictingHeadwear = normalizeOutfitPreset({
+  id: '2123456789abcdef',
+  name: 'Conflicting headwear',
+  eq: { hat: 'black', acc: 'glasses' },
+  body: { rig: 'm', c: {} }
+});
+assert.equal(canApplyOutfitPreset(conflictingHeadwear, () => true), false);
+assert.equal(canApplyOutfitPreset(validOwnedPreset, null), false);
 
 const many = Array.from({ length: MAX_OUTFITS + 3 }, (_, index) => ({
   id: index.toString(16).padStart(16, '0'),
