@@ -22,8 +22,6 @@ function filterAvatarCatalog(items, options = {}) {
     if (scope === 'mine' && String(item.owner || '').toLowerCase() !== ownerKey) return false;
     if (scope === 'owned' && !owned.has('u:' + id)) return false;
     if (scope === 'all' && !isVisible(item, id)) return false;
-    if (scope !== 'all' && !isVisible(item, id) &&
-        String(item.owner || '').toLowerCase() !== ownerKey) return false;
     if (query) {
       const haystack = (String(item.name || '') + ' ' + String(item.owner || '')).toLocaleLowerCase();
       if (!haystack.includes(query)) return false;
