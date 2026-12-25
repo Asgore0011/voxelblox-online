@@ -55,7 +55,6 @@ function decorateCatalogItem(id, item, ownerKey, owned) {
   const mine = typeof item.owner === 'string' && item.owner.toLowerCase() === accountOwner;
   const inventory = owned instanceof Set ? owned : new Set();
   return {
-    ...item,
     mine,
     owned: mine || inventory.has('u:' + id)
   };
