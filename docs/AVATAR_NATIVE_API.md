@@ -43,4 +43,4 @@ The existing `shop` and `body.set` commands remain supported for clients that up
 
 ## Integration status
 
-These server routes are implemented and covered by the server test suite. This document is the contract for the native client; it does not claim that the Android Avatar screen has already been wired to send these messages.
+These server routes are implemented and covered by the server test suite. The native repository now contains `tools/apply-native-avatar-sync.py` and invokes it in both native and hybrid Android build jobs. That patch requests the account appearance and saved-outfit list, syncs the existing body-colour controls through `avatar.state.get/set`, and adds save/apply-last-outfit controls using `avatar.outfit.list/save/apply`. It does not yet provide a browsable catalog UI or arbitrary per-item selection/equipping. The latest Android run (#428) failed before any job step (`runner_id=0`), so the native C++ integration has not yet been compiled or runtime-tested.
