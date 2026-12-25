@@ -27,7 +27,7 @@ const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot,
 const { getIceServers } = require('./voice-ice');
 const { MAX_OUTFITS, normalizeOutfitPreset, normalizeOutfitList, canApplyOutfitPreset } = require('./avatar-outfits');
 const { normalizeAvatarState, canApplyAvatarState } = require('./avatar-state');
-const { filterAvatarCatalog } = require('./avatar-catalog');
+const { filterAvatarCatalog, decorateCatalogItem } = require('./avatar-catalog');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
 
@@ -1566,7 +1566,11 @@ H['avatar.catalog'] = async (ws, m) => {
       (item.bundleId !== FASTFOOD_BUNDLE.id || Date.now() < FASTFOOD_EXPIRES_AT)
   });
   return {
-    items: result.ids.map(id => itemPub(id, DB.items[id])),
+    items: result.ids.map(id => {
+      const item = DB.items[id];
+      return { ...itemPub(id, item), ...decorateCatalogItem(id, item, ws.u,
+        new Set(Array.isArray(account.owned) ? account.owned : [])) };
+    }),
     more: result.more,
     total: result.total,
     page: result.page,
