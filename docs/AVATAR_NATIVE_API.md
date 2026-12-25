@@ -33,7 +33,7 @@ Set a slot to `null` (or an empty string) to clear it. A missing slot in the sub
 
 ## Catalogue and saved outfits
 
-- `avatar.catalog`: `scope` = `all`, `mine`, or `owned`; optional `slot`, `q`, `sort` (`recent`, `popular`, `name`) and zero-based `page`. Each returned entry also has server-derived `mine` and `owned` booleans. The response exposes only these ownership flags in addition to the public item fields; private moderation metadata is not included.
+- `avatar.catalog`: `scope` = `all`, `mine`, or `owned`; optional `slot`, `q`, `sort` (`recent`, `popular`, `name`) and zero-based `page`. Each returned entry also has server-derived `mine` and `owned` booleans. The response also includes the authenticated account's current `coins` balance, for display alongside item prices. The response exposes only these ownership flags and the balance in addition to public item fields; private moderation metadata is not included.
 - `avatar.outfit.list`: returns saved outfits (maximum 12).
 - `avatar.outfit.save`: `name` creates a preset; include its `id` to overwrite.
 - `avatar.outfit.apply`: `id` applies a saved preset after ownership/availability checks.
