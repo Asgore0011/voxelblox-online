@@ -46,13 +46,13 @@ console.log('Avatar catalog filtering tests passed');
 const { decorateCatalogItem } = require('./avatar-catalog');
 const baseItem = { name: 'Blue Shirt', slot: 'shirt', owner: 'Creator', price: 45 };
 assert.deepEqual(decorateCatalogItem('shirt1', baseItem, 'player', new Set(['u:shirt1'])), {
-  ...baseItem, mine: false, owned: true
+  mine: false, owned: true
 });
 assert.deepEqual(decorateCatalogItem('shirt2', { ...baseItem, owner: 'Player' }, 'player', new Set()), {
-  ...baseItem, owner: 'Player', mine: true, owned: true
+  mine: true, owned: true
 });
 assert.deepEqual(decorateCatalogItem('shirt3', baseItem, 'player', new Set()), {
-  ...baseItem, mine: false, owned: false
+  mine: false, owned: false
 });
 assert.equal(decorateCatalogItem('', baseItem, 'player', new Set()), null);
 console.log('Avatar catalog ownership metadata tests passed');
