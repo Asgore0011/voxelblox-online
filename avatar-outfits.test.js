@@ -62,7 +62,7 @@ const duplicateIds = normalizeOutfitList([
 assert.equal(duplicateIds.length, 1);
 assert.equal(duplicateIds[0].name, 'Latest name');
 const cleanName = normalizeOutfitPreset({
-  id: '4123456789abcdef', name: 'Bad\\u0000\\nName', eq: {}, body: { rig: 'm', c: {} }
+  id: '4123456789abcdef', name: 'Bad' + String.fromCharCode(0) + '\nName', eq: {}, body: { rig: 'm', c: {} }
 });
 assert.equal(cleanName.name, 'BadName');
 console.log('Avatar outfit normalization tests passed');
