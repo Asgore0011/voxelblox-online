@@ -39,6 +39,22 @@ function normalizeOutfitPreset(raw) {
   };
 }
 
+function canApplyOutfitPreset(preset, canUseItem) {
+  if (!preset || typeof preset !== 'object' || !preset.eq ||
+      typeof preset.eq !== 'object' || !preset.body ||
+      !['m', 'f'].includes(preset.body.rig) || typeof canUseItem !== 'function') return false;
+  for (const [slot, value] of Object.entries(preset.eq)) {
+    if (slot === 'hc') {
+      if (typeof value !== 'string' || !HEX_COLOR.test(value)) return false;
+      continue;
+    }
+    if (!SLOT_KEYS.includes(slot) || typeof value !== 'string' ||
+        !value || value.length > 100 || !canUseItem(slot, value)) return false;
+  }
+  if (preset.eq.hat && preset.eq.acc) return false;
+  return true;
+}
+
 function normalizeOutfitList(raw) {
   if (!Array.isArray(raw)) return [];
   return raw.slice(-MAX_OUTFITS).map(normalizeOutfitPreset).filter(Boolean);
@@ -49,5 +65,6 @@ module.exports = {
   SLOT_KEYS,
   BODY_COLOR_KEYS,
   normalizeOutfitPreset,
-  normalizeOutfitList
+  normalizeOutfitList,
+  canApplyOutfitPreset
 };
