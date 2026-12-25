@@ -1,11 +1,32 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolvePeerCapsuleCollisions, validPosition, MIN_PEER_DISTANCE } = require('./room-physics');
+const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolvePeerCapsuleCollisions, validPosition, acceptPresenceSequence, MIN_PEER_DISTANCE } = require('./room-physics');
 
 assert.equal(validPosition({ x: 0, y: 0, z: 0, r: 0 }), true);
 assert.equal(validPosition({ x: Infinity, y: 0, z: 0, r: 0 }), false);
 assert.equal(validPosition({ x: 0, y: 2500, z: 0, r: 0 }), false);
+
+const legacySequence = {};
+assert.equal(acceptPresenceSequence({ x: 0 }, legacySequence), true);
+assert.equal(legacySequence.presenceSequenceMode, undefined);
+const orderedSequence = {};
+assert.equal(acceptPresenceSequence({ q: 4 }, orderedSequence), true);
+assert.equal(acceptPresenceSequence({ q: 6 }, orderedSequence), true);
+assert.equal(orderedSequence.lastPresenceSequence, 6);
+// A delayed older frame and a duplicate cannot replace the last accepted snapshot.
+assert.equal(acceptPresenceSequence({ q: 5 }, orderedSequence), false);
+assert.equal(acceptPresenceSequence({ q: 6 }, orderedSequence), false);
+// Once a connection opts into ordered frames, omitting q cannot bypass the check.
+assert.equal(acceptPresenceSequence({ x: 7 }, orderedSequence), false);
+assert.equal(acceptPresenceSequence({ q: -1 }, orderedSequence), false);
+assert.equal(acceptPresenceSequence({ q: 1.5 }, orderedSequence), false);
+assert.equal(acceptPresenceSequence({ q: '7' }, orderedSequence), false);
+assert.equal(acceptPresenceSequence({ q: 0x80000000 }, orderedSequence), false);
+// A new socket starts a fresh sequence epoch after reconnect/join.
+const reconnectedSequence = {};
+assert.equal(acceptPresenceSequence({ q: 0 }, reconnectedSequence), true);
+assert.equal(reconnectedSequence.lastPresenceSequence, 0);
 
 const first = createMotionSnapshot({ x: 0, y: 0, z: 0, r: 0, mv: true, vx: 9999 }, null, 1000);
 assert.ok(first);
