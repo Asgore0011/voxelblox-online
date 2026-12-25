@@ -23,7 +23,7 @@ else process.env.STORAGE = process.env.STORAGE || 'json';
 //   Почта (привязка e-mail и восстановление пароля): SMTP_HOST, SMTP_PORT (465 или 587), SMTP_USER, SMTP_PASS, SMTP_FROM.
 //   Без SMTP_HOST коды из писем печатаются в консоль сервера (удобно для локальной игры).
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), net = require('net'), tls = require('tls');
-const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolveRoomMotion, validPosition } = require('./room-physics');
+const { createMotionSnapshot, createReconnectSnapshot, restoreReconnectSnapshot, resolveRoomMotion, validPosition, acceptPresenceSequence } = require('./room-physics');
 const { getIceServers } = require('./voice-ice');
 let WebSocketServer;
 try { ({ WebSocketServer } = require('ws')) } catch { ({ WebSocketServer } = require('./vendor/ws')) }   // нужен пакет ws: npm install
@@ -2689,7 +2689,7 @@ H.join = async (ws, m) => {
   }
   let S = rooms.get(key);
   if (S.size >= MAX_ROOM) { if (!S.size) dropRoom(key); throw new Err('Сервер заполнен (макс. ' + MAX_ROOM + ' игроков).', 'full') }
-  S.add(ws); ws.room = key; ws.pres = autoJoin ? reconnect : null; reconnectSnapshots.delete(ws.u); dirtyRooms.add(key);
+  S.add(ws); ws.room = key; ws.pres = autoJoin ? reconnect : null; ws.presenceSequenceMode = 'legacy'; ws.lastPresenceSequence = -1; reconnectSnapshots.delete(ws.u); dirtyRooms.add(key);
   const mt = RMETA.get(key);
   return { pid: ws.pid, inst: mt.inst, priv: mt.priv, code: mt.code };
 };
@@ -2710,12 +2710,13 @@ H.pres = async (ws, m) => {
   const a = need(ws); if (!ws.room) return 0;
   rateUser(ws, 'pres', 15, 30);
   const d = m.data;
-  if (!validPosition(d)) return 0;
+  if (!validPosition(d) || !acceptPresenceSequence(d, ws)) return 0;
 
   // The server derives velocity from accepted position deltas and server time.
   // Client-supplied vx/vy/vz are ignored; identity and avatar data remain account-owned.
   const motion = createMotionSnapshot(d, ws.pres, Date.now());
   if (!motion) return 0;
+  if (ws.presenceSequenceMode === 'sequenced') motion.q = d.q;
   const roomMeta = RMETA.get(ws.room);
   const place = roomMeta ? DB.places[roomMeta.place] : null;
   // Resolve saved Studio geometry, player capsules and the geometry again after
@@ -3009,7 +3010,7 @@ H['ny.event.open'] = async ws => {
 const QUIET = new Set(['pres']);   // на эти сообщения ответ не нужен, если нет id
 wss.on('connection', ws => {
   totalConn++; ipConns.set(ws.ip, (ipConns.get(ws.ip) || 0) + 1);
-  ws.pid = 'p' + (++nPid); ws.u = null; ws.sh = null; ws.subs = false; ws.room = null; ws.pres = null; ws.voiceActive = false; ws.alive = true; ws.born = Date.now(); ws.strikes = 0;
+  ws.pid = 'p' + (++nPid); ws.u = null; ws.sh = null; ws.subs = false; ws.room = null; ws.pres = null; ws.presenceSequenceMode = 'legacy'; ws.lastPresenceSequence = -1; ws.voiceActive = false; ws.alive = true; ws.born = Date.now(); ws.strikes = 0;
   ws.on('pong', () => { ws.alive = true });
   ws.on('error', () => { });
   ws.on('message', (raw, isBin) => {
