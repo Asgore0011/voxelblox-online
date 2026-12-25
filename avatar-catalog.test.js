@@ -22,6 +22,8 @@ result = filterAvatarCatalog(items, { q: 'ALICE', scope: 'mine', ownerKey: 'alic
 assert.deepEqual(new Set(result.ids), new Set(['a', 'c', 'f']));
 result = filterAvatarCatalog(items, { scope: 'owned', owned: new Set(['u:b', 'u:d']), isVisible });
 assert.deepEqual(new Set(result.ids), new Set(['b', 'd']));
+result = filterAvatarCatalog(items, { scope: 'owned', owned: new Set(['u:e']), isVisible });
+assert.deepEqual(result.ids, ['e'], 'owned hidden catalog entries remain visible to their owner');
 result = filterAvatarCatalog(items, { sort: 'popular', isVisible });
 assert.deepEqual(result.ids.slice(0, 3), ['b', 'c', 'f']);
 result = filterAvatarCatalog(items, { sort: 'name', isVisible });
