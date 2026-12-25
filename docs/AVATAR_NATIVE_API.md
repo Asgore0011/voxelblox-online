@@ -33,7 +33,7 @@ Set a slot to `null` (or an empty string) to clear it. A missing slot in the sub
 
 ## Catalogue and saved outfits
 
-- `avatar.catalog`: `scope` = `all`, `mine`, or `owned`; optional `slot`, `q`, `sort` (`recent`, `popular`, `name`) and zero-based `page`.
+- `avatar.catalog`: `scope` = `all`, `mine`, or `owned`; optional `slot`, `q`, `sort` (`recent`, `popular`, `name`) and zero-based `page`. Each returned entry also has server-derived `mine` and `owned` booleans. The response exposes only these ownership flags in addition to the public item fields; private moderation metadata is not included.
 - `avatar.outfit.list`: returns saved outfits (maximum 12).
 - `avatar.outfit.save`: `name` creates a preset; include its `id` to overwrite.
 - `avatar.outfit.apply`: `id` applies a saved preset after ownership/availability checks.
@@ -43,4 +43,4 @@ The existing `shop` and `body.set` commands remain supported for clients that up
 
 ## Integration status
 
-These server routes are implemented and covered by the server test suite. The native repository now contains `tools/apply-native-avatar-sync.py` and invokes it in both native and hybrid Android build jobs. That patch requests the account appearance and saved-outfit list, syncs the existing body-colour controls through `avatar.state.get/set`, and adds save/apply-last-outfit controls using `avatar.outfit.list/save/apply`. It does not yet provide a browsable catalog UI or arbitrary per-item selection/equipping. The latest Android run (#428) failed before any job step (`runner_id=0`), so the native C++ integration has not yet been compiled or runtime-tested.
+These server routes are implemented and covered by the server test suite. The native repository contains `tools/apply-native-avatar-sync.py` and `tools/apply-native-avatar-catalog.py`. The native gameplay build invokes the catalog patch after the navigation migration. That patch requests the account appearance and saved-outfit list, syncs the existing body-colour controls through `avatar.state.get/set`, and adds save/apply-last-outfit controls using `avatar.outfit.list/save/apply`. The catalog patch adds a native subpage with paged item browsing, server-owned price/ownership labels, and a server-validated buy/equip action. Item model previews, slot filters, search controls, and rendering equipped custom meshes are still outstanding. The latest Android run (#428) failed before any job step (`runner_id=0`), so the native C++ integration has not yet been compiled or runtime-tested.
